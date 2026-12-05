@@ -1,0 +1,497 @@
+"""v1 baseline generator: audio -> beatmap with hand-written rules.
+
+Pipeline:
+  1. timing: one BPM + offset (audio.estimate_timing)
+  2. rhythm: score every 1/4 tick by onset strength, pick 1/1 and 1/2 notes up
+     to a target density, add 1/4 notes only between two picked notes
+     (triples and short streams), fill long gaps while the music is loud
+  3. types: a note followed by a gap of at least 1 beat can become a
+     slider ending 1/2 beat before the next note; the most sustained ones
+     (loudest between the two notes) become sliders, up to a target share
+  4. placement: a walk across the 512x384 playfield; distance grows with the
+     time gap, direction turns by a random amount, and candidates that leave
+     the playfield or land on a recent object are rejected
+  5. combos (new combo on the first object of each bar), simple hitsounds
+  6. optional star calibration: rescale spacing until rosu-pp gives the
+     target star rating
+
+Targets per star rating (density, CS/AR/OD/HP, slider velocity, spacing)
+come from the ranked dataset (3-5.5 stars, step 4 of the roadmap).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from .audio import OFFSET_BIAS_MS, Audio, TimingEstimate, sample_max, sample_mean
+from .beatmap import CIRCLE, NEW_COMBO, SLIDER, Beatmap, HitObject, HitSample, TimingPoint
+
+PLAY_W, PLAY_H = 512, 384
+CREATOR = "fwemu's osu! mapper"
+MAPPER_NAME = "fwemu"
+
+# Usual osu!standard difficulty names by star rating
+_DIFF_NAMES = [(2.0, "Easy"), (2.7, "Normal"), (4.0, "Hard"), (5.3, "Insane"),
+               (6.5, "Expert"), (float("inf"), "Expert+")]
+
+
+def difficulty_name(stars: float, mapper: str = MAPPER_NAME) -> str:
+    """e.g. 4.6 stars -> "fwemu's Insane"."""
+    tier = next(name for limit, name in _DIFF_NAMES if stars < limit)
+    return f"{mapper}'s {tier}" if mapper else tier
+MARGIN = 16
+
+# Medians of the ranked maps in each star band (data/processed, step 4)
+#        stars, obj/beat,  cs,   ar,   od,  hp,   sv, px per 1/2-beat gap, slider share
+_TABLE = [(3.25, 1.03, 3.6, 7.5, 6.0, 4.5, 1.30, 90, 0.52),
+          (3.75, 0.99, 3.6, 8.0, 6.0, 4.0, 1.40, 89, 0.57),
+          (4.25, 1.13, 3.8, 8.45, 7.6, 5.0, 1.60, 127, 0.47),
+          (4.75, 1.30, 3.8, 9.0, 8.0, 5.0, 1.68, 136, 0.41),
+          (5.25, 1.34, 4.0, 9.0, 8.45, 5.0, 1.66, 145, 0.42)]
+
+
+@dataclass
+class Settings:
+    stars: float = 4.5
+    density: float = 1.2           # objects per beat in loud sections
+    cs: float = 3.8
+    ar: float = 9.0
+    od: float = 8.0
+    hp: float = 5.0
+    slider_multiplier: float = 1.6
+    spacing: float = 130.0         # px between notes 1/2 beat apart
+    slider_share: float = 0.45
+    quarter_share: float = 0.10    # share of notes on 1/4 ticks
+    repeat_share: float = 0.10     # share of sliders with a repeat
+    loud_db: float = -32.0         # quieter than this (vs the loudest beat) = no notes
+    seed: int = 0
+
+    @classmethod
+    def for_stars(cls, stars: float, bpm: Optional[float] = None, **overrides) -> "Settings":
+        """Settings for a star target. With bpm, density comes from a fit on
+        the ranked maps (objects per beat = 1.669 + 0.256*stars - 0.0086*bpm,
+        R^2 0.80): faster songs get fewer notes per beat."""
+        xs = [r[0] for r in _TABLE]
+        col = lambda i: float(np.interp(stars, xs, [r[i] for r in _TABLE]))  # noqa: E731
+        s = cls(stars=stars, density=col(1), cs=round(col(2), 1), ar=round(col(3), 1),
+                od=round(col(4), 1), hp=round(col(5), 1), slider_multiplier=round(col(6), 2),
+                spacing=col(7), slider_share=col(8))
+        if bpm:
+            s.density = float(np.clip(1.669 + 0.256 * stars - 0.0086 * bpm, 0.6, 2.0))
+        return replace(s, **overrides)
+
+
+@dataclass
+class Note:
+    tick: int                      # index on the 1/4 grid
+    time: float
+    strength: float
+    slider_beats: float = 0.0      # 0 = circle
+    slides: int = 1
+    new_combo: bool = False
+    hitsound: int = 0
+    pos: tuple[float, float] = (0.0, 0.0)
+    curve: list = field(default_factory=list)
+    curve_type: str = "L"
+    end_pos: tuple[float, float] = (0.0, 0.0)
+
+
+# --------------------------------------------------------------------------
+# Rhythm
+# --------------------------------------------------------------------------
+
+def tick_times(timing: TimingEstimate, duration_ms: float) -> np.ndarray:
+    step = timing.beat_length / 4
+    first = timing.offset_ms % timing.beat_length
+    return np.arange(first, duration_ms - 500, step)
+
+
+def pick_rhythm(audio: Audio, timing: TimingEstimate, st: Settings) -> list[Note]:
+    bl = timing.beat_length
+    times = tick_times(timing, audio.duration_ms)
+    n = len(times)
+    k = np.arange(n)
+    # Ticks are where ranked maps put notes, which is OFFSET_BIAS_MS before
+    # the onset envelope registers the sound: read the audio features there.
+    # (Reading them at the tick itself made note choice no better than
+    # chance: AUC 0.32 vs 0.85 for predicting human notes.)
+    at = times - OFFSET_BIAS_MS
+    # Loudness over the surrounding beat decides where notes are allowed
+    loud = sample_mean(audio.rms_db, at - bl / 2, at + bl / 2) > st.loud_db
+    # Onset strength at each tick, normalised by the local level (+-4 beats)
+    raw = sample_max(audio.onset_env, at, 15.0)
+    local = np.array([np.percentile(raw[max(0, i - 16):i + 17], 90) for i in range(n)])
+    strength = np.clip(raw / (local + 1e-9), 0, 2)
+    strength[~loud] = 0
+
+    on_beat, on_half, quarter = (k % 4 == 0), (k % 4 == 2), (k % 2 == 1)
+    weight = np.where(on_beat, 1.0, np.where(on_half, 0.85, 0.0))
+    score = strength * weight
+
+    active_beats = loud.sum() / 4
+    target = int(st.density * active_beats)
+    n_quarter = int(st.quarter_share * target)
+    chosen = np.zeros(n, bool)
+    order = np.argsort(-score)
+    chosen[order[:max(0, target - n_quarter)]] = True
+    chosen &= score > 0
+
+    # 1/4 notes only between two chosen notes 1/2 beat apart (makes triples;
+    # neighbouring triples join into short streams)
+    cand = [i for i in np.flatnonzero(quarter & loud)
+            if 0 < i < n - 1 and chosen[i - 1] and chosen[i + 1]]
+    cand.sort(key=lambda i: -strength[i])
+    for i in cand[:n_quarter]:
+        chosen[i] = True
+
+    # Fill gaps over 2 beats inside loud parts with the strongest beat/half tick
+    changed = True
+    while changed:
+        changed = False
+        idx = np.flatnonzero(chosen)
+        for a, b in zip(idx, idx[1:]):
+            if b - a > 8 and loud[a:b].all():
+                inner = [i for i in range(a + 2, b - 1) if i % 2 == 0]
+                if inner:
+                    best = max(inner, key=lambda i: (strength[i] + (0.1 if i % 4 == 0 else 0)))
+                    chosen[best] = True
+                    changed = True
+    return [Note(tick=int(i), time=float(times[i]), strength=float(strength[i]))
+            for i in np.flatnonzero(chosen)]
+
+
+def assign_sliders(notes: list[Note], audio: Audio, timing: TimingEstimate,
+                   st: Settings, rng: np.random.Generator) -> list[Note]:
+    """Make sliders, up to st.slider_share of the objects. Returns the new
+    note list (pairing removes notes).
+
+    1. Notes with room after them (gap >= 3/4 beat) become sliders ending 1/2
+       beat (or 1/4) before the next note; the most sustained go first.
+    2. If that's not enough (dense maps have few long gaps), note pairs 1/2
+       or 1 beat apart become one slider whose end is where the second note
+       was; pairs whose second note is the weakest sound go first.
+    """
+    bl = timing.beat_length
+    target = int(st.slider_share * len(notes))
+    cands = []
+    for a, b in zip(notes, notes[1:]):
+        gap = (b.tick - a.tick) / 4
+        if gap >= 0.75:
+            length = 0.5 if gap < 1.0 else min(gap - 0.5, 1.0 if gap < 3 else 2.0)
+            t0 = a.time - OFFSET_BIAS_MS
+            sustain = float(sample_mean(audio.rms_db, np.array([t0]),
+                                        np.array([t0 + length * bl]))[0])
+            cands.append((sustain, a, length))
+    cands.sort(key=lambda c: -c[0])
+    made = 0
+    for _, note, length in cands[:target]:
+        note.slider_beats = length
+        made += 1
+
+    if made < target:
+        drop = set()
+        pairs = []
+        for i in range(len(notes) - 2):
+            a, b, c = notes[i], notes[i + 1], notes[i + 2]
+            ab, bc = (b.tick - a.tick) / 4, (c.tick - b.tick) / 4
+            if ab in (0.5, 1.0) and bc >= 0.5 and not a.slider_beats and not b.slider_beats \
+                    and b.strength < a.strength:
+                pairs.append((b.strength, i))
+        pairs.sort()
+        for _, i in pairs:
+            if made >= target:
+                break
+            if i in drop or i + 1 in drop or (i - 1 in drop) or notes[i].slider_beats:
+                continue  # each note in at most one pair
+            notes[i].slider_beats = (notes[i + 1].tick - notes[i].tick) / 4
+            drop.add(i + 1)
+            made += 1
+        notes = [n for j, n in enumerate(notes) if j not in drop]
+
+    for n in notes:  # some long sliders get a repeat instead
+        if n.slider_beats >= 1.0 and rng.random() < st.repeat_share * 2:
+            n.slides = 2
+            n.slider_beats /= 2
+    return notes
+
+
+def assign_combos_and_hitsounds(notes: list[Note]) -> None:
+    bar = None
+    for i, n in enumerate(notes):
+        this_bar = n.tick // 16
+        long_gap = i > 0 and n.tick - notes[i - 1].tick > 16
+        n.new_combo = i == 0 or this_bar != bar or long_gap
+        bar = this_bar
+        beat_in_bar = (n.tick % 16) // 4
+        if n.tick % 4 == 0 and beat_in_bar in (1, 3):
+            n.hitsound = 8      # clap on the backbeat
+        elif n.new_combo and n.tick % 16 == 0 and n.strength > 1.2:
+            n.hitsound = 4      # finish on strong bar starts
+
+
+# --------------------------------------------------------------------------
+# Placement
+# --------------------------------------------------------------------------
+
+def _inside(p) -> bool:
+    return MARGIN <= p[0] <= PLAY_W - MARGIN and MARGIN <= p[1] <= PLAY_H - MARGIN
+
+
+def _gap_factor(beats: float) -> float:
+    """Spacing for a gap, relative to the 1/2-beat spacing."""
+    return float(np.interp(beats, [0.25, 0.5, 0.75, 1.0, 1.5, 4.0],
+                           [0.45, 1.0, 1.15, 1.25, 1.35, 1.0]))
+
+
+def _slider_path(start, heading, length, bend):
+    """Points for a slider of pixel `length` leaving `start` at `heading`.
+    bend = total turn in radians (0 = straight line). Returns (type, points,
+    end position, heading at the end)."""
+    if abs(bend) < 0.05 or length < 60:
+        end = (start[0] + length * math.cos(heading), start[1] + length * math.sin(heading))
+        return "L", [end], end, heading
+    radius = length / abs(bend)
+    chord = 2 * radius * math.sin(abs(bend) / 2)
+    sag = radius * (1 - math.cos(abs(bend) / 2))
+    cdir = heading + bend / 2          # the chord points halfway through the turn
+    end = (start[0] + chord * math.cos(cdir), start[1] + chord * math.sin(cdir))
+    mid_c = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
+    side = -1 if bend > 0 else 1
+    normal = (math.cos(cdir + side * math.pi / 2), math.sin(cdir + side * math.pi / 2))
+    mid = (mid_c[0] + sag * normal[0], mid_c[1] + sag * normal[1])
+    return "P", [mid, end], end, heading + bend
+
+
+def _path_points(start, ctype, pts, steps=12):
+    if ctype == "L":
+        (ex, ey), = pts
+        return [(start[0] + (ex - start[0]) * t / steps, start[1] + (ey - start[1]) * t / steps)
+                for t in range(steps + 1)]
+    # circular arc through start, mid, end
+    (ax, ay), (bx, by), (cx, cy) = start, pts[0], pts[1]
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-9:
+        return [start, pts[0], pts[1]]
+    ux = ((ax**2 + ay**2) * (by - cy) + (bx**2 + by**2) * (cy - ay) + (cx**2 + cy**2) * (ay - by)) / d
+    uy = ((ax**2 + ay**2) * (cx - bx) + (bx**2 + by**2) * (ax - cx) + (cx**2 + cy**2) * (bx - ax)) / d
+    r = math.dist((ux, uy), start)
+    a0, a1, am = (math.atan2(p[1] - uy, p[0] - ux) for p in (start, pts[1], pts[0]))
+    span = (a1 - a0) % (2 * math.pi)
+    if (am - a0) % (2 * math.pi) > span:  # mid not between: go the other way
+        span -= 2 * math.pi
+    return [(ux + r * math.cos(a0 + span * t / steps), uy + r * math.sin(a0 + span * t / steps))
+            for t in range(steps + 1)]
+
+
+def _fit_slider(start, heading, length, bend):
+    """Slider leaving `start` near `heading` whose whole path stays inside
+    the playfield: try the given bend, the mirrored bend and a straight line
+    at angles moving away from the heading."""
+    for d in [0] + [s * a for a in range(15, 181, 15) for s in (1, -1)]:
+        h = heading + math.radians(d)
+        for b in (bend, -bend, 0.0):
+            ctype, pts, end, out = _slider_path(start, h, length, b)
+            if all(_inside(p) for p in _path_points(start, ctype, pts)):
+                return ctype, pts, end, out
+    h = math.atan2(PLAY_H / 2 - start[1], PLAY_W / 2 - start[0])  # straight at the centre
+    return _slider_path(start, h, length, 0.0)
+
+
+def place(notes: list[Note], st: Settings, timing: TimingEstimate,
+          rng: np.random.Generator, spacing_scale: float = 1.0) -> None:
+    radius = 54.4 - 4.48 * st.cs
+    px_per_beat = 100.0 * st.slider_multiplier
+    pos = (PLAY_W / 2, PLAY_H / 2)
+    heading = rng.uniform(0, 2 * math.pi)
+    turn_sign = 1.0
+    recent: list[tuple[float, float, float]] = []  # (time, x, y)
+    prev_end_tick = None
+    for i, n in enumerate(notes):
+        if i > 0:
+            gap = (n.tick - prev_end_tick) / 4
+            # never closer than a radius to the previous object (no accidental stacks)
+            dist = max(st.spacing * spacing_scale * _gap_factor(gap), 1.1 * radius)
+            if gap <= 0.25:
+                turn = rng.normal(0, math.radians(15))
+            else:
+                if rng.random() > 0.6:
+                    turn_sign = -turn_sign
+                lo, hi = (50, 130) if gap <= 0.5 else (20, 100)
+                turn = turn_sign * math.radians(rng.uniform(lo, hi))
+            pos = _choose(pos, heading + turn, dist, n, recent, radius, px_per_beat, rng)
+            heading = math.atan2(pos[1] - prev_pos[1], pos[0] - prev_pos[0])
+        n.pos = pos
+        if n.slider_beats:
+            length = n.slider_beats * px_per_beat
+            bend = 0.0 if length < 90 else rng.choice([-1, 1]) * rng.uniform(0.3, 0.9)
+            n.curve_type, n.curve, n.end_pos, out_heading = _fit_slider(pos, heading, length, bend)
+            if n.slides == 2:
+                n.end_pos, out_heading = pos, heading + math.pi
+            heading = out_heading
+        else:
+            n.end_pos = pos
+        recent.append((n.time, *n.pos))
+        if n.end_pos != n.pos:
+            recent.append((n.time, *n.end_pos))
+        prev_pos = n.end_pos
+        pos = n.end_pos
+        prev_end_tick = n.tick + int(round(n.slider_beats * n.slides * 4))
+
+
+def _room_for(p, length) -> bool:
+    """Some straight direction from p fits a slider of this length."""
+    return any(_inside((p[0] + length * math.cos(math.radians(a)),
+                        p[1] + length * math.sin(math.radians(a)))) for a in range(0, 360, 30))
+
+
+def _choose(from_pos, heading, dist, note, recent, radius, px_per_beat, rng):
+    """Nearest-to-heading angle whose position (and slider) stays inside the
+    playfield and clear of recent objects; relax the overlap rule if needed."""
+    slider_len = note.slider_beats * px_per_beat
+    for strict in (True, False):
+        for d in [0] + [s * a for a in range(15, 181, 15) for s in (1, -1)]:
+            h = heading + math.radians(d)
+            p = (from_pos[0] + dist * math.cos(h), from_pos[1] + dist * math.sin(h))
+            if not _inside(p):
+                continue
+            if slider_len and not _room_for(p, slider_len):
+                continue
+            if strict and any(note.time - t < 2000 and math.dist(p, (x, y)) < 1.6 * radius
+                              for t, x, y in recent[:-1]):
+                continue
+            return p
+    # Last resort: aim at the centre, clamped to the playfield
+    h = math.atan2(PLAY_H / 2 - from_pos[1], PLAY_W / 2 - from_pos[0])
+    p = (from_pos[0] + dist * math.cos(h), from_pos[1] + dist * math.sin(h))
+    return (min(max(p[0], MARGIN), PLAY_W - MARGIN), min(max(p[1], MARGIN), PLAY_H - MARGIN))
+
+
+# --------------------------------------------------------------------------
+# Beatmap
+# --------------------------------------------------------------------------
+
+def build_beatmap(notes: list[Note], timing: TimingEstimate, st: Settings, *,
+                  audio_filename: str, title: str, artist: str,
+                  version: Optional[str] = None, creator: str = CREATOR) -> Beatmap:
+    bl = timing.beat_length
+    first_note = notes[0].time if notes else 0.0
+    # Timing point on a beat at or before the first note, whole ms
+    tp_time = timing.offset_ms + math.floor((first_note - timing.offset_ms) / bl) * bl
+    tp_time = int(round(tp_time))
+    bm = Beatmap(format_version=14)
+    bm.kv["General"] = {
+        "AudioFilename": audio_filename, "AudioLeadIn": "0" if first_note > 1500 else "1500",
+        "PreviewTime": str(int(notes[len(notes) // 3].time)) if notes else "-1",
+        "Countdown": "0", "SampleSet": "Soft", "StackLeniency": "0.7", "Mode": "0",
+        "LetterboxInBreaks": "0", "WidescreenStoryboard": "1"}
+    bm.kv["Editor"] = {"DistanceSpacing": "1", "BeatDivisor": "4", "GridSize": "32",
+                       "TimelineZoom": "1"}
+    bm.kv["Metadata"] = {
+        "Title": title, "TitleUnicode": title, "Artist": artist, "ArtistUnicode": artist,
+        "Creator": creator, "Version": version or difficulty_name(st.stars), "Source": "",
+        "Tags": "osu-mapper generated", "BeatmapID": "0", "BeatmapSetID": "-1"}
+    bm.kv["Difficulty"] = {
+        "HPDrainRate": f"{st.hp:g}", "CircleSize": f"{st.cs:g}",
+        "OverallDifficulty": f"{st.od:g}", "ApproachRate": f"{st.ar:g}",
+        "SliderMultiplier": f"{st.slider_multiplier:g}", "SliderTickRate": "1"}
+    events = ["//Background and Video events", "//Break Periods"]
+    for a, b in zip(notes, notes[1:]):
+        a_end = a.time + a.slider_beats * a.slides * bl
+        if b.time - a_end > 5000:
+            events.append(f"2,{int(a_end + 500)},{int(b.time - 1500)}")
+    events += ["//Storyboard Layer 0 (Background)", "//Storyboard Layer 1 (Fail)",
+               "//Storyboard Layer 2 (Pass)", "//Storyboard Layer 3 (Foreground)",
+               "//Storyboard Sound Samples"]
+    bm.raw["Events"] = events
+    bm.timing_points = [TimingPoint(time=tp_time, beat_length=bl, meter=4, sample_set=2,
+                                    sample_index=0, volume=60, uninherited=True, effects=0)]
+    grid0 = tp_time  # note times from the rounded timing point, so they stay snapped
+    for n in notes:
+        t = int(round(grid0 + round((n.time - grid0) / (bl / 4)) * bl / 4))
+        x, y = int(round(n.pos[0])), int(round(n.pos[1]))
+        if n.slider_beats:
+            ho = HitObject(x=x, y=y, time=t, type=SLIDER | (NEW_COMBO if n.new_combo else 0),
+                           hitsound=n.hitsound, curve_type=n.curve_type,
+                           curve_points=[(int(round(px)), int(round(py))) for px, py in n.curve],
+                           slides=n.slides,
+                           length=round(n.slider_beats * 100.0 * st.slider_multiplier, 2),
+                           edge_sounds=[n.hitsound] + [0] * n.slides,
+                           edge_sets=["0:0"] * (n.slides + 1), hit_sample=HitSample())
+        else:
+            ho = HitObject(x=x, y=y, time=t, type=CIRCLE | (NEW_COMBO if n.new_combo else 0),
+                           hitsound=n.hitsound, hit_sample=HitSample())
+        bm.hit_objects.append(ho)
+    bm.section_order = ["General", "Editor", "Metadata", "Difficulty", "Events",
+                        "TimingPoints", "HitObjects"]
+    return bm
+
+
+def star_rating(bm: Beatmap) -> float:
+    import rosu_pp_py as rosu
+    return float(rosu.Difficulty().calculate(rosu.Beatmap(content=bm.write())).stars)
+
+
+@dataclass
+class Result:
+    beatmap: Beatmap
+    timing: TimingEstimate
+    settings: Settings
+    stars: float
+    spacing_scale: float
+    notes: list[Note]
+
+
+def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filename: str,
+             title: str, artist: str, calibrate: bool = True) -> Result:
+    """Build a map. With calibrate, search the spacing scale (and, when the
+    spacing limits can't reach the target, the density) until rosu-pp gives
+    the target star rating within 0.1."""
+    radius = 54.4 - 4.48 * st.cs
+    min_scale = max(0.5, 1.8 * radius / st.spacing)   # 1/2-beat notes never overlap
+    max_scale = 2.2
+
+    def make(density: float, scale: float):
+        cfg = replace(st, density=density)
+        notes = pick_rhythm(audio, timing, cfg)
+        if not notes:
+            raise ValueError("no notes found (is the audio silent?)")
+        notes = assign_sliders(notes, audio, timing, cfg, np.random.default_rng(st.seed + 1))
+        assign_combos_and_hitsounds(notes)
+        place(notes, cfg, timing, np.random.default_rng(st.seed + 2), scale)
+        bm = build_beatmap(notes, timing, cfg, audio_filename=audio_filename,
+                           title=title, artist=artist)
+        return Result(beatmap=bm, timing=timing, settings=cfg, stars=star_rating(bm),
+                      spacing_scale=scale, notes=notes)
+
+    def search_spacing(density: float) -> Result:
+        lo, hi, scale = min_scale, max_scale, min(max(1.0, min_scale), max_scale)
+        res = make(density, scale)
+        for _ in range(10):
+            if abs(res.stars - st.stars) <= 0.1:
+                break
+            if res.stars < st.stars:
+                lo = scale
+            else:
+                hi = scale
+            scale = (lo + hi) / 2
+            res = make(density, scale)
+        return res
+
+    if not calibrate:
+        return make(st.density, 1.0)
+    density = st.density
+    res = search_spacing(density)
+    best = res
+    for _ in range(12):  # spacing alone couldn't get there: change density
+        if abs(res.stars - st.stars) <= 0.15:
+            break
+        density = float(np.clip(density * (0.85 if res.stars > st.stars else 1.15), 0.2, 3.0))
+        res = search_spacing(density)
+        if abs(res.stars - st.stars) < abs(best.stars - st.stars):
+            best = res
+    return res if abs(res.stars - st.stars) <= 0.15 else best

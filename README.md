@@ -1,0 +1,71 @@
+# Osu! Mapper
+
+Generate osu!standard beatmaps from audio.
+
+## Setup
+
+    /opt/anaconda3/bin/python3.13 -m venv .venv   # Python 3.10-3.13; Homebrew's 3.15 is too new for torch
+    source .venv/bin/activate
+    pip install -r requirements.txt
+    pip install -e .                               # makes `import osu_mapper` work everywhere
+
+## Get maps
+
+1. osu! website -> Settings -> OAuth -> New OAuth Application (callback URL: http://localhost)
+2. `cp .env.example .env` and fill in the client ID and secret
+3. `python scripts/download_maps.py --count 50`
+
+Maps go to `data/raw/<set_id>.osz`, with a list in `data/raw/manifest.csv`.
+
+## Check the parser
+
+    python -m pytest tests
+    python scripts/roundtrip_check.py data/raw --quiet
+    python scripts/roundtrip_check.py data/raw --dump outputs/roundtrip
+
+`MISMATCH` means a line osu! reads changed. `WARN` lists things osu! ignores that we drop (`//` comments, a missing header, non-UTF-8 bytes) and doesn't fail the run.
+
+## Timing
+
+Use `bm.timing()` (a `TimingIndex`) for lookups: `beat_position(t)` gives (timing section, beats since that section's point), `slider_velocity_at(t)`, `end_time(obj)` (includes slider duration). Measure snaps per timing section, not from one BPM + offset: many single-BPM maps re-place timing points mid-song a few ms off the first grid. `bm.is_single_bpm()` treats half/double time (182 vs 91) as the same BPM.
+
+The `--dump` files are re-written by our parser. Copy one into the matching song folder in osu!'s Songs directory (it replaces the original difficulty, so back that up first) and play it to confirm it's unchanged.
+
+## Snap distribution (step 4)
+
+    python scripts/snap_stats.py      # writes data/processed/{difficulties,objects}.csv
+    jupyter lab notebooks/01_snap_distribution.ipynb
+
+## Generate a map (v1 baseline, rule-based)
+
+    python scripts/generate_v1.py song.mp3 --artist "Artist" --title "Title" --stars 4.5
+    python scripts/generate_v1.py --from-osz data/raw/2615007.osz --stars 4
+
+Writes `outputs/generated/<name>.osz` (double-click to import) plus the `.osu`. Try `--seed N` for a different layout. If the notes sit on the off-beat, rerun with `--offset-shift 0.5`; `--bpm` / `--offset` set timing by hand.
+
+How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the onset envelope, notes picked on a 1/4 grid by onset strength, sliders where the sound is sustained (or on note pairs), placement by a random walk with spacing scaled to the time gap, and a spacing/density search until rosu-pp gives the target stars. Targets per star rating come from the ranked dataset.
+
+    python scripts/eval_timing.py     # BPM/offset vs the ranked maps (writes data/processed/timing_eval.csv)
+
+## Baseline metrics (step 6)
+
+    python scripts/eval_v1.py         # ~10 min; data/processed/eval_v1.csv + outputs/eval_v1_summary.txt
+    jupyter lab notebooks/02_eval_v1.ipynb
+
+For each selected human difficulty, generates a v1 map at the same star rating (with detected and with the human map's timing) and compares: rhythm F1 at ±20/50 ms, star error, map shape and playability. Reference points: random beat/half-beat notes (F1 0.52), a note on every beat (0.61), on every half beat (0.65), another human mapper of the same song (0.75). v1 scores 0.59; a learned rhythm model should beat 0.65 and close in on 0.75.
+
+## Next: v2
+
+See [docs/ROADMAP_v2.md](docs/ROADMAP_v2.md): bigger dataset, learned rhythm model, learned placement model.
+
+## Layout
+
+    src/osu_mapper/beatmap.py   .osu parser and writer, timing lookups
+    src/osu_mapper/osz.py       read/write .osz archives, extract audio
+    src/osu_mapper/snaps.py     beat-grid snap of every object (step 4)
+    src/osu_mapper/audio.py     audio loading, BPM + offset detection
+    src/osu_mapper/generate.py  v1 rule-based generator
+    scripts/                    download, round-trip, snap stats, timing eval, generate_v1
+    notebooks/                  analysis notebooks
+    tests/fixtures/             sample .osu files from the osu! (lazer) test suite
+    data/raw/                   downloaded .osz files

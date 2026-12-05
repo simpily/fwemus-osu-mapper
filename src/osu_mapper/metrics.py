@@ -1,0 +1,109 @@
+"""Metrics for comparing generated maps with human maps (roadmap step 6).
+
+- rhythm_f1: how many object start times match a reference map within a
+  tolerance (each reference object can be matched once)
+- map_stats: density, slider/1-4 shares, spacing, and playability checks
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Optional, Sequence
+
+import numpy as np
+
+from .beatmap import Beatmap
+from .snaps import analyse
+
+
+@dataclass
+class F1:
+    precision: float
+    recall: float
+    f1: float
+    matched: int
+
+
+def rhythm_f1(times: Sequence[float], ref_times: Sequence[float], tol_ms: float = 20.0) -> F1:
+    """Greedy one-to-one matching of sorted times within +-tol_ms."""
+    a, b = sorted(times), sorted(ref_times)
+    i = j = hit = 0
+    while i < len(a) and j < len(b):
+        d = a[i] - b[j]
+        if abs(d) <= tol_ms:
+            hit += 1
+            i += 1
+            j += 1
+        elif d < 0:
+            i += 1
+        else:
+            j += 1
+    p = hit / len(a) if a else 0.0
+    r = hit / len(b) if b else 0.0
+    return F1(p, r, 2 * p * r / (p + r) if p + r else 0.0, hit)
+
+
+def _circle_radius(bm: Beatmap) -> float:
+    return 54.4 - 4.48 * bm.difficulty("CircleSize")
+
+
+def map_stats(bm: Beatmap) -> dict:
+    """Per-map numbers that can be compared between generated and human maps.
+
+    Playability checks:
+      out_of_field   objects whose start is outside 0-512 x 0-384
+      time_overlaps  objects starting before the previous one ends
+      off_grid       starts not on the 1/16 grid of their timing section
+      close_overlaps objects drawn on top of a recent object (non-consecutive,
+                     < 2 s apart, centres closer than one circle radius)
+    """
+    objs = sorted(bm.hit_objects, key=lambda o: o.time)
+    idx = bm.timing()
+    snaps = analyse(bm, idx=idx)
+    radius = _circle_radius(bm)
+    n = len(objs)
+    if not n:
+        return {"objects": 0}
+    first, last = objs[0].time, idx.end_time(objs[-1])
+    bl = idx.beat_length_at(objs[n // 2].time) or 500.0
+    half_beat_dists = []
+    for a, b in zip(objs, objs[1:]):
+        if a.is_slider or a.is_spinner or b.is_spinner:
+            continue  # slider end positions need curve maths; skip those gaps
+        gap = (b.time - a.time) / (idx.beat_length_at(b.time) or bl)
+        if abs(gap - 0.5) < 0.02:
+            half_beat_dists.append(math.dist((a.x, a.y), (b.x, b.y)))
+    close = 0
+    for i, a in enumerate(objs):
+        for b in objs[i + 2:i + 12]:
+            if b.time - a.time < 2000 and math.dist((a.x, a.y), (b.x, b.y)) < radius:
+                close += 1
+    return {
+        "objects": n,
+        "obj_per_beat": n / max((last - first) / bl, 1e-9),
+        "slider_share": sum(o.is_slider for o in objs) / n,
+        "quarter_share": sum(s.snap in (4, 8, 16) for s in snaps) / n,
+        "new_combo_share": sum(o.new_combo for o in objs) / n,
+        "half_beat_spacing": float(np.median(half_beat_dists)) if half_beat_dists else float("nan"),
+        "out_of_field": sum(not (0 <= o.x <= 512 and 0 <= o.y <= 384) for o in objs),
+        "time_overlaps": sum(idx.end_time(a) >= b.time for a, b in zip(objs, objs[1:])
+                             if not (a.is_spinner or b.is_spinner)),
+        "off_grid": sum(s.snap is None for s in snaps),
+        "close_overlaps": close,
+    }
+
+
+def star_rating(bm: Beatmap) -> float:
+    import rosu_pp_py as rosu
+    return float(rosu.Difficulty().calculate(rosu.Beatmap(content=bm.write())).stars)
+
+
+def wrap_ms(x: float, period: float) -> float:
+    return (x + period / 2) % period - period / 2
+
+
+def nearest_by_stars(stars: float, candidates: dict, exclude: Optional[str] = None):
+    """(key, value) with the closest star rating; values are (stars, ...)."""
+    pool = [(k, v) for k, v in candidates.items() if k != exclude]
+    return min(pool, key=lambda kv: abs(kv[1][0] - stars)) if pool else (None, None)

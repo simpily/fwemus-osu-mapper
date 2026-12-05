@@ -1,0 +1,20 @@
+# core
+numpy
+torch
+torchaudio
+librosa
+soundfile
+
+# data collection
+requests
+python-dotenv
+
+# star rating / difficulty checks
+rosu-pp-py
+
+# notebooks and plots
+jupyter
+matplotlib
+pandas
+tqdm
+pytest
