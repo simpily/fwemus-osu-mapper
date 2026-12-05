@@ -87,7 +87,7 @@ def test_pick_starts():
 
 from types import SimpleNamespace
 
-from osu_mapper.generate import (DENSITY_THRESHOLD, MAX_COMBO, QUARTER_THRESHOLD, Settings,
+from osu_mapper.generate import (DENSITY_THRESHOLD, MAX_COMBO, QUARTER_THRESHOLD, SLIDER_SHARE, Settings,
                                  assign_combos_and_hitsounds, model_rhythm, model_sliders,
                                  slider_multiplier_for)
 from osu_mapper.rhythm_infer import tick_map
@@ -120,12 +120,28 @@ def test_model_rhythm_density_and_grid():
     assert len(more) == 15 and all(n.tick % 2 == 0 for n in more)  # then the off-beats
 
 
-def test_model_sliders_fit_or_stay_circles():
+def test_model_sliders_fit_shorten_or_stay_circles():
     pr = fake_probs()
-    notes = model_sliders(model_rhythm(pr), pr, Settings(repeat_share=0.0), np.random.default_rng(0))
+    notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
     assert notes[0].slider_beats == 0.5     # its most likely end, before the next note
-    assert notes[4].slider_beats == 0       # wanted 2 beats, next note after 1: circle
-    assert all(n.slider_beats == 0 for k, n in enumerate(notes) if k not in (0, 4))
+    # beat 4 wants 2 beats, next note after 1: shortened to the best end that
+    # fits, but that is a 1/4-beat slider with end p 0.01 < SHORT_END_MIN: circle
+    assert notes[4].slider_beats == 0
+    pr.end[48 + 6] = 0.5                    # a likely end 1/2 beat in: now it fits
+    notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
+    assert notes[4].slider_beats == 0.5
+
+
+def test_slider_share_kept_in_ranked_range():
+    pr = fake_probs()
+    pr.end[:] = 0.5                         # every note could be a slider
+    notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
+    share = np.mean([n.slider_beats > 0 for n in notes])
+    assert SLIDER_SHARE[0] <= share <= SLIDER_SHARE[1] + 0.1   # model said 2 of 10: raised
+    pr.kind[:] = [0.1, 0.9, 0.0]            # model says slider everywhere
+    notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
+    share = np.mean([n.slider_beats > 0 for n in notes])
+    assert SLIDER_SHARE[0] <= share <= SLIDER_SHARE[1]          # lowered
 
 
 def test_model_combos():
@@ -180,3 +196,29 @@ def test_slider_speed_follows_bpm():
     assert px(fast, 224) > px(slow, 112)                    # faster songs still slide faster
     assert Settings.for_stars(4.5, bpm=224).slider_multiplier != fast   # v1 unchanged
     assert Settings.for_stars(4.5, bpm=224, sv_from_bpm=True).slider_multiplier == fast
+
+
+# --- v1.3: slider shapes --------------------------------------------------
+
+def test_s_curve_has_the_asked_length_and_stays_inside():
+    import math
+    from osu_mapper.generate import _bezier, _fit_slider, _path_points
+    for length in (130.0, 220.0):
+        ctype, pts, end, _ = _fit_slider((256.0, 192.0), 0.3, length, 0.8, "wave")
+        assert ctype == "B" and len(pts) == 3 and end == pts[-1]
+        path = _bezier((256.0, 192.0), *pts, steps=128)
+        assert abs(sum(math.dist(a, b) for a, b in zip(path, path[1:])) - length) < 0.01 * length
+        assert all(16 <= x <= 496 and 16 <= y <= 368 for x, y in _path_points((256.0, 192.0), ctype, pts))
+    # near a corner it still fits (other angle, mirrored or straight)
+    ctype, pts, _, _ = _fit_slider((30.0, 30.0), math.pi, 200.0, 1.0, "wave")
+    assert all(16 <= x <= 496 and 16 <= y <= 368 for x, y in _path_points((30.0, 30.0), ctype, pts))
+
+
+def test_slider_styles_mix_only_for_the_model():
+    from osu_mapper.generate import _slider_style
+    rng = np.random.default_rng(0)
+    shapes = [_slider_style(200.0, rng, True) for _ in range(400)]
+    kinds = {("wave" if s == "wave" else "straight" if b == 0 else "arc") for s, b in shapes}
+    assert kinds == {"wave", "straight", "arc"}
+    assert all(s == "arc" for s, _ in (_slider_style(200.0, rng, False) for _ in range(50)))
+    assert _slider_style(50.0, rng, True) == ("arc", 0.0)

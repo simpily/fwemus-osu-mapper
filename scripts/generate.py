@@ -32,7 +32,7 @@ from osu_mapper.audio import TimingEstimate, estimate_timing, load
 from osu_mapper.generate import CREATOR, MAPPER_NAME, Settings, difficulty_name, generate
 from osu_mapper.osz import extract_audio, write_osz
 
-VERSION = {"model": "v1.2.2", "rules": "v1"}
+VERSION = {"model": "v1.3", "rules": "v1"}
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,6 +46,9 @@ def main() -> int:
     ap.add_argument("audio", nargs="?", type=Path, help="mp3 or ogg")
     ap.add_argument("--from-osz", type=Path, help="use the audio and names from a beatmapset")
     ap.add_argument("--title"); ap.add_argument("--artist")
+    ap.add_argument("--title-unicode", help="title in its own script (osu! shows it when set to)")
+    ap.add_argument("--artist-unicode", help="artist in its own script")
+    ap.add_argument("--source", help="e.g. the anime or game the song is from")
     ap.add_argument("--rhythm", choices=("model", "rules"), default="model",
                     help="model = v1.2 rhythm model (default), rules = v1")
     ap.add_argument("--model", default="main", help="rhythm model name (models/rhythm/<name>)")
@@ -110,6 +113,10 @@ def main() -> int:
     bm.kv["Metadata"]["Version"] = args.diff_name or difficulty_name(res.stars, args.mapper_name)
     bm.kv["Metadata"]["Creator"] = args.creator
     bm.kv["Metadata"]["Tags"] = f"osu-mapper generated {VERSION[args.rhythm]}"
+    for key, value in (("TitleUnicode", args.title_unicode), ("ArtistUnicode", args.artist_unicode),
+                       ("Source", args.source)):
+        if value:
+            bm.kv["Metadata"][key] = value
     objs = bm.hit_objects
     n_sl = sum(o.is_slider for o in objs)
     n_q = sum(n.tick % 2 == 1 for n in res.notes)

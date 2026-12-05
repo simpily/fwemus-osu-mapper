@@ -44,7 +44,7 @@ The `--dump` files are re-written by our parser. Copy one into the matching song
     python scripts/generate.py --from-osz data/raw/2615007.osz --stars 4
     python scripts/generate.py song.mp3 --rhythm rules     # v1 (also scripts/generate_v1.py)
 
-Writes `outputs/generated/<name>.osz` (double-click to import) plus the `.osu`. Try `--seed N` for a different layout. If the notes sit on the off-beat, rerun with `--offset-shift 0.5`; `--bpm` / `--offset` set timing by hand (also when the detected BPM is double or half the song's).
+Writes `outputs/generated/<name>.osz` (double-click to import) plus the `.osu`. `--title-unicode`, `--artist-unicode` and `--source` fill in the original-script names (e.g. `--title Fatal --title-unicode ファタール`). Try `--seed N` for a different layout. If the notes sit on the off-beat, rerun with `--offset-shift 0.5`; `--bpm` / `--offset` set timing by hand (also when the detected BPM is double or half the song's).
 
 How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the onset envelope. **v1.2** (default, needs a trained model in `models/rhythm/main/`): the vocals are separated with Demucs (~20 s), the rhythm model scores every 1/12 beat, and the notes are its most likely 1/4-grid ticks; sliders and new combos come from the model too. **v1** (`--rhythm rules`): notes picked on a 1/4 grid by onset strength, sliders where the sound is sustained. Both then place notes by a random walk with spacing scaled to the time gap and search spacing/density until rosu-pp gives the target stars. Targets per star rating come from the ranked dataset.
 

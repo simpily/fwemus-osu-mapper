@@ -263,6 +263,11 @@ DENSITY_THRESHOLD = 0.8
 # F1 (0.737 vs 0.736).
 QUARTER_THRESHOLD = 0.65
 MAX_SLIDE_BEATS = 1.0   # ranked 3.5-5.5 star maps: 1-3% of slides are longer
+SHORT_END_MIN = 0.2     # end probability a 1/4-beat slider needs when shortened to fit
+# Slider share per map: the 10th-90th percentile of ranked 3.5-5.5 star maps
+# (958 maps, median 0.46). The model's own share swings past both ends on
+# single songs (One Last Kiss 0.83, Fatal 0.17 in v1.3 tests).
+SLIDER_SHARE = (0.32, 0.61)
 
 
 def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
@@ -283,24 +288,55 @@ def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
 
 def model_sliders(notes: list[Note], probs, st: Settings,
                   rng: np.random.Generator) -> list[Note]:
-    """Sliders where the model prefers slider over circle. Each ends on its
-    most likely end tick within 2 beats; if that end is not at least 1/4 beat
-    before the next note, the slider doesn't fit this rhythm and the note
-    stays a circle (forcing it shorter made a third of the notes 1/4-beat
-    sliders). Ranked maps almost never slide over a beat at once: a 2-beat
-    slider becomes two 1-beat slides, and 1.25-1.75 beats are cut to one
-    beat. (Halving those gave 0.75-beat repeats, whose bounce lands off the
+    """Sliders where the model prefers slider over circle (49% of notes, as
+    in ranked maps). Each ends on its most likely end tick within 2 beats;
+    when that end isn't at least 1/4 beat before the next note, the slider
+    takes the most likely end that is (v1.3: v1.2 made those circles and
+    kept only 25% sliders; this gives about 45%, with the human mix of
+    lengths). A 1/4-beat slider made that way needs end probability >=
+    SHORT_END_MIN, or it stays a circle (without that, One Last Kiss at
+    112 BPM got a third of its notes as 1/4-beat sliders). The share of
+    sliders is then kept inside SLIDER_SHARE.
+
+    Ranked maps almost never slide over a beat at once: a 2-beat slider
+    becomes two 1-beat slides, and 1.25-1.75 beats are cut to one beat.
+    (Halving those gave 0.75-beat repeats, whose bounce lands off the
     music's grid; only 5% of ranked repeat sliders have them. Play-test.)"""
     end4, kind4 = probs.end[::3], probs.kind[::3]
+    length = np.zeros(len(notes), int)     # slider length in 1/4 beats if made one (0: no fit)
+    p_slider = np.zeros(len(notes))
     for i, a in enumerate(notes):
         q = a.tick
+        p_slider[i] = kind4[q, 1] / max(kind4[q, 0] + kind4[q, 1], 1e-9)
         last = min(q + 8, len(end4) - 1)
-        if kind4[q, 1] <= kind4[q, 0] or last < q + 1:
+        if last < q + 1:
             continue
         e = q + 1 + int(np.argmax(end4[q + 1:last + 1]))
         if i + 1 < len(notes) and e > notes[i + 1].tick - 1:
-            continue
-        n = e - q                              # quarter beats
+            fit = min(notes[i + 1].tick - 1, last)
+            if fit < q + 1:
+                continue
+            e = q + 1 + int(np.argmax(end4[q + 1:fit + 1]))
+            if e == q + 1 and end4[e] < SHORT_END_MIN:
+                continue
+        length[i] = e - q
+    slider = (p_slider > 0.5) & (length > 0)
+    # keep the map's slider share inside the ranked range: switch the notes
+    # the model is least sure about
+    lo = int(np.ceil(SLIDER_SHARE[0] * len(notes)))
+    hi = int(np.floor(SLIDER_SHARE[1] * len(notes)))
+    if slider.sum() < lo:
+        for i in sorted(np.flatnonzero(~slider & (length > 0)), key=lambda i: -p_slider[i]):
+            if slider.sum() >= lo:
+                break
+            slider[i] = True
+    elif slider.sum() > hi:
+        for i in sorted(np.flatnonzero(slider), key=lambda i: p_slider[i]):
+            if slider.sum() <= hi:
+                break
+            slider[i] = False
+    for i in np.flatnonzero(slider):
+        a, n = notes[i], int(length[i])            # quarter beats
         if n > 4 * MAX_SLIDE_BEATS:
             if n == 8 * MAX_SLIDE_BEATS:       # 2 beats: two 1-beat slides
                 a.slides, a.slider_beats = 2, MAX_SLIDE_BEATS
@@ -344,10 +380,40 @@ def _gap_factor(beats: float) -> float:
                            [0.45, 1.0, 1.15, 1.25, 1.35, 1.0]))
 
 
-def _slider_path(start, heading, length, bend):
+def _rotate(start, heading, x, y):
+    c, s = math.cos(heading), math.sin(heading)
+    return (start[0] + x * c - y * s, start[1] + x * s + y * c)
+
+
+def _bezier(p0, p1, p2, p3, steps=24):
+    out = []
+    for i in range(steps + 1):
+        u = i / steps
+        a, b, c, d = (1 - u) ** 3, 3 * u * (1 - u) ** 2, 3 * u * u * (1 - u), u ** 3
+        out.append((a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
+                    a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]))
+    return out
+
+
+def _s_curve(start, heading, length, k):
+    """Cubic Bezier S-curve (wave): control points k*chord to either side.
+    Scaled so its path length is `length`. Negative k mirrors it."""
+    pts = [(0.0, 0.0), (1 / 3, k), (2 / 3, -k), (1.0, 0.0)]
+    unit = _bezier(*pts)
+    arc = sum(math.dist(a, b) for a, b in zip(unit, unit[1:]))
+    chord = length / arc
+    ctrl = [_rotate(start, heading, x * chord, y * chord) for x, y in pts[1:]]
+    out_heading = heading + math.atan2(k, 1 / 3)   # tangent from P2 to P3
+    return "B", ctrl, ctrl[-1], out_heading
+
+
+def _slider_path(start, heading, length, bend, shape="arc"):
     """Points for a slider of pixel `length` leaving `start` at `heading`.
-    bend = total turn in radians (0 = straight line). Returns (type, points,
+    bend = total turn in radians (0 = straight line); for shape "wave"
+    (an S-curve) it sets the sideways reach instead. Returns (type, points,
     end position, heading at the end)."""
+    if shape == "wave" and abs(bend) >= 0.05 and length >= 100:
+        return _s_curve(start, heading, length, 0.22 * bend)
     if abs(bend) < 0.05 or length < 60:
         end = (start[0] + length * math.cos(heading), start[1] + length * math.sin(heading))
         return "L", [end], end, heading
@@ -364,6 +430,8 @@ def _slider_path(start, heading, length, bend):
 
 
 def _path_points(start, ctype, pts, steps=12):
+    if ctype == "B":
+        return _bezier(start, *pts, steps=steps)
     if ctype == "L":
         (ex, ey), = pts
         return [(start[0] + (ex - start[0]) * t / steps, start[1] + (ey - start[1]) * t / steps)
@@ -384,22 +452,44 @@ def _path_points(start, ctype, pts, steps=12):
             for t in range(steps + 1)]
 
 
-def _fit_slider(start, heading, length, bend):
+def _fit_slider(start, heading, length, bend, shape="arc"):
     """Slider leaving `start` near `heading` whose whole path stays inside
     the playfield: try the given bend, the mirrored bend and a straight line
     at angles moving away from the heading."""
     for d in [0] + [s * a for a in range(15, 181, 15) for s in (1, -1)]:
         h = heading + math.radians(d)
         for b in (bend, -bend, 0.0):
-            ctype, pts, end, out = _slider_path(start, h, length, b)
+            ctype, pts, end, out = _slider_path(start, h, length, b, shape)
             if all(_inside(p) for p in _path_points(start, ctype, pts)):
                 return ctype, pts, end, out
     h = math.atan2(PLAY_H / 2 - start[1], PLAY_W / 2 - start[0])  # straight at the centre
     return _slider_path(start, h, length, 0.0)
 
 
+def _slider_style(length: float, rng: np.random.Generator, varied: bool) -> tuple[str, float]:
+    """(shape, bend). v1: straight under 90 px, else a gentle arc (0.3-0.9
+    rad). varied (v1.3): long sliders (120 px+) are an even mix of straight,
+    gentle arc, strong arc (0.9-1.6 rad) and S-curve; 60-120 px straight or
+    arc; shorter ones straight."""
+    if not varied:   # exactly v1's random draws, so v1 maps don't change
+        return "arc", 0.0 if length < 90 else rng.choice([-1, 1]) * rng.uniform(0.3, 0.9)
+    if length < 60:
+        return "arc", 0.0
+    sign = rng.choice([-1, 1])
+    if length < 120:
+        return "arc", 0.0 if rng.random() < 0.4 else sign * rng.uniform(0.3, 1.0)
+    r = rng.random()
+    if r < 0.25:
+        return "arc", 0.0
+    if r < 0.5:
+        return "arc", sign * rng.uniform(0.3, 0.9)
+    if r < 0.75:
+        return "arc", sign * rng.uniform(0.9, 1.6)
+    return "wave", sign * rng.uniform(0.6, 1.0)
+
+
 def place(notes: list[Note], st: Settings, timing: TimingEstimate,
-          rng: np.random.Generator, spacing_scale: float = 1.0) -> None:
+          rng: np.random.Generator, spacing_scale: float = 1.0, varied: bool = False) -> None:
     radius = 54.4 - 4.48 * st.cs
     px_per_beat = 100.0 * st.slider_multiplier
     pos = (PLAY_W / 2, PLAY_H / 2)
@@ -424,8 +514,8 @@ def place(notes: list[Note], st: Settings, timing: TimingEstimate,
         n.pos = pos
         if n.slider_beats:
             length = n.slider_beats * px_per_beat
-            bend = 0.0 if length < 90 else rng.choice([-1, 1]) * rng.uniform(0.3, 0.9)
-            n.curve_type, n.curve, n.end_pos, out_heading = _fit_slider(pos, heading, length, bend)
+            shape, bend = _slider_style(length, rng, varied)
+            n.curve_type, n.curve, n.end_pos, out_heading = _fit_slider(pos, heading, length, bend, shape)
             if n.slides == 2:
                 n.end_pos, out_heading = pos, heading + math.pi
             heading = out_heading
@@ -572,7 +662,8 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
                 raise ValueError("no notes found (is the audio silent?)")
             notes = assign_sliders(notes, audio, timing, cfg, np.random.default_rng(st.seed + 1))
         assign_combos_and_hitsounds(notes)
-        place(notes, cfg, timing, np.random.default_rng(st.seed + 2), scale)
+        place(notes, cfg, timing, np.random.default_rng(st.seed + 2), scale,
+              varied=probs is not None)
         bm = build_beatmap(notes, timing, cfg, audio_filename=audio_filename,
                            title=title, artist=artist)
         return Result(beatmap=bm, timing=timing, settings=cfg, stars=star_rating(bm),

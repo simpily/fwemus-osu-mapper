@@ -72,7 +72,7 @@ def main() -> int:
     ap.add_argument("--model", default="main", help="rhythm model name")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
-    ver = "v1.2" if args.rhythm == "model" else "v1"
+    ver = "v1.3" if args.rhythm == "model" else "v1"
     args.out = args.out or ROOT / "data" / "processed" / f"eval_{ver}.csv"
     model = song_key = None
     if args.rhythm == "model":
@@ -147,7 +147,7 @@ def main() -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.out, index=False)
     ref = ROOT / "data" / "processed" / "eval_v1.csv"
-    summary = summarize(df, ver, pd.read_csv(ref) if ver == "v1.2" and ref.exists() else None)
+    summary = summarize(df, ver, pd.read_csv(ref) if ver != "v1" and ref.exists() else None)
     print(summary)
     out_txt = ROOT / "outputs" / f"eval_{ver}_summary.txt"
     out_txt.parent.mkdir(parents=True, exist_ok=True)

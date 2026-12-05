@@ -77,3 +77,19 @@ Map: `outputs/baseline/v1.2.2/`. The odd start in v1.2.1 came from sliders the m
 | Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
 
 Play-test (2026-12-05): the start feels better now.
+
+## v1.3 (sliders)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.3)"
+
+Map: `outputs/baseline/v1.3/`.
+
+| | v1.2.2 | v1.3 |
+|---|---|---|
+| Objects | 515 | 515 |
+| Sliders | 51% | 61% (the model alone: 83%, capped at the ranked 90th percentile) |
+| Slider shapes (straight / arc / S-curve) | 91 / 171 / 0 | 113 / 164 / 37 |
+| Stars (target 4.5) | 4.60 | 4.45 |
+| Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Play-test (2026-12-05): feels way better. GEMN "Fatal" (4.8★, 32% sliders, up from 10% in v1.2.2) too.

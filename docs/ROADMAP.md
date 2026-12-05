@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes. (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders. (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -119,6 +119,8 @@ Predict, for every 1/12 tick, whether a mapper puts an object there, given the m
 **v1.2.1 (2026-12-05): play-test fixes.** The One Last Kiss play-test found the 224 BPM map's long sliders awkward (612 px/s, faster than almost any ranked map) and the 112 BPM map boring (sparse rhythm made hard with x1.9 spacing). Changes: slider multiplier from BPM and stars (ranked fit: px/s = 20.2 + 1.066·BPM + 57.5·stars), slides over 1 beat become repeat sliders (ranked 3.5-5.5★ maps: 1-3% of slides are longer), a lower threshold for 1/4 ticks (0.65; 1/4 count 0.61x → about 1.0x of human on validation songs, same F1), and the star search may widen spacing only to x1.35 before adding notes. Full evaluation: F1 0.71 (unchanged), better than v1 on 94 of 94, stars all within 0.15; 1/4 share 0.02 → 0.06 (human 0.08), half-beat spacing 117 → 105 px (human 111). Sliders are still too few (0.27 vs 0.49).
 
 **v1.2.2 (2026-12-05):** slides the model wants 1.25-1.75 beats long are cut to one beat instead of becoming 0.75-beat repeat sliders (their bounce landed off the music's grid; 5% of ranked repeats). Fixed the odd start of One Last Kiss in play-testing. The full evaluation was not re-run for this change.
+
+**v1.3 (2026-12-05): sliders.** The model asks for a slider on 49% of notes (ranked maps: 49%), but v1.2 kept only half of them: a slider whose most likely end came after the next note became a circle. Now it takes the most likely end that fits (a 1/4-beat slider made that way needs end probability >= 0.2). Letting the slider absorb the next note instead was worse (F1 0.72 -> 0.61: those notes are real). Each map's slider share is kept within the 10th-90th percentile of ranked 3.5-5.5★ maps (0.32-0.61); the model alone gave One Last Kiss 0.83 and Fatal 0.17. Slider shapes: long sliders (120 px+) mix straight, gentle arcs, strong arcs (0.9-1.6 rad) and S-curves (cubic Bezier); 60-120 px straight or arc. v1 output is unchanged. Full evaluation: F1 0.71 (unchanged), better than v1 on 94 of 94, stars all within 0.15, no playability errors; slider share median 0.45 (p10-p90 0.32-0.61; human 0.49, 0.33-0.64; v1.2.1 0.27, 0.12-0.45).
 
 ### Step 11: Placement model
 
