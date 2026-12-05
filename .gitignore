@@ -9,3 +9,5 @@ outputs/
 .pytest_cache/
 *.egg-info/
 .DS_Store
+data/baseline/*.mp3
+data/baseline/*.ogg

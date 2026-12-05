@@ -56,9 +56,27 @@ How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the o
 
 For each selected human difficulty, generates a v1 map at the same star rating (with detected and with the human map's timing) and compares: rhythm F1 at ±20/50 ms, star error, map shape and playability. Reference points: random beat/half-beat notes (F1 0.52), a note on every beat (0.61), on every half beat (0.65), another human mapper of the same song (0.75). v1 scores 0.59; a learned rhythm model should beat 0.65 and close in on 0.75.
 
+## Training data (v2 step 8)
+
+    python scripts/separate_vocals.py         # Demucs vocals for every song, ~15 s each on the M4 GPU (~2.5 h)
+    python scripts/build_dataset.py --follow  # labels, then features as vocals appear
+    python scripts/watch.py                   # live progress bars for both (any terminal)
+    jupyter lab notebooks/03_training_data.ipynb
+
+Both scripts resume where they stopped. Output in `data/processed/`:
+
+- `stems/<set_id>/<audio>.vocals.ogg`: separated vocals (mono 22 kHz)
+- `features/<set_id>/<audio>.npy`: (163, frames) float16 at ~10 ms: 80-band log-mel + onset of the mix, the same for the vocals, loudness
+- `ticks/<set_id>/<difficulty>.npz`: the map's 1/12-beat ticks (per timing section) with labels: circle / slider / spinner start, slider end, new combo, kiai, plus each object's position for the placement model
+- `v2_index.csv`: one row per difficulty with its song, split (train / val / test; val is 10% of non-test songs by a fixed hash) and stars, BPM, CS/AR/OD/HP
+
+`osu_mapper.dataset.RhythmDataset(split)` serves 32-beat windows (384 ticks) for PyTorch; `tick_audio()` expands each tick's −50 to +110 ms audio window on the GPU.
+
 ## Next: v2
 
 See [docs/ROADMAP_v2.md](docs/ROADMAP_v2.md): bigger dataset, learned rhythm model, learned placement model.
+
+Every version also maps one fixed song with the same settings, to compare by playing: see [docs/BASELINE.md](docs/BASELINE.md).
 
 ## Layout
 
@@ -67,7 +85,12 @@ See [docs/ROADMAP_v2.md](docs/ROADMAP_v2.md): bigger dataset, learned rhythm mod
     src/osu_mapper/snaps.py     beat-grid snap of every object (step 4)
     src/osu_mapper/audio.py     audio loading, BPM + offset detection
     src/osu_mapper/generate.py  v1 rule-based generator
-    scripts/                    download, round-trip, snap stats, timing eval, generate_v1
+    src/osu_mapper/songs.py     the v2 songs (one per audio file) and their file paths
+    src/osu_mapper/features.py  v2 audio features, 1/12-beat ticks and labels
+    src/osu_mapper/dataset.py   PyTorch dataset of 32-beat windows
+    src/osu_mapper/progress.py  progress files for long jobs (scripts/watch.py shows them)
+    scripts/                    download, round-trip, snap stats, timing eval, generate_v1,
+                                separate_vocals, build_dataset, watch (live progress)
     notebooks/                  analysis notebooks
     tests/fixtures/             sample .osu files from the osu! (lazer) test suite
     data/raw/                   downloaded .osz files

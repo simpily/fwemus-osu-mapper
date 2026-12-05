@@ -21,6 +21,7 @@ Onset strength predicts where humans put notes with AUC 0.85 (0.5 = chance), so 
 - **Oracle timing for rhythm work.** Rhythm models are judged with the human map's own timing first, so timing errors don't hide rhythm progress. Detected timing is measured separately.
 - **Small models, local training.** Everything trains on the M4 (MPS) in minutes to a few hours. If a model needs more, that's a sign the input or labels are wrong first.
 - **Each step ends with a measured result** against the targets above, written into the README like steps 4–6.
+- **Baseline song.** Every version also maps Utada Hikaru - One Last Kiss with the same settings for a play-test ([BASELINE.md](BASELINE.md)). v1's map follows the loudest sounds (drums, synths) instead of the vocals, which made its timing feel odd; that's the main reason for the vocal track in step 8.
 
 ## Steps
 
@@ -43,12 +44,20 @@ The 50 sets so far give 94 training-eligible difficulties; models need roughly 1
 One cached file per song, so training never touches audio decoding.
 
 - **Audio features per song:** log-mel spectrogram (80 bands, about 10 ms frames) plus the onset envelope, saved once per song (`data/processed/features/<set_id>.npz`).
+- **Separated vocal track.** Split each song once with Demucs (`htdemucs`, runs on MPS) into vocals and the rest, and compute the mel and onset features for the vocal track too, as extra input channels. Mappers often follow the singing rather than the loudest sound; from the full mix alone the model can barely hear smooth vocals. Cache the separated vocals (`data/processed/stems/<set_id>_vocals.ogg`, a few GB for ~550 songs) so separation runs only once, about 1-2 hours for the whole dataset. Separate the test songs and the baseline song the same way. This is also the first step towards lyric-based mapping (parked).
 - **Beat-synchronous view:** sample the features at each 1/12-beat tick of the human map's timing, per timing section. 1/12 holds 1/1, 1/2, 1/3, 1/4 and 1/6, which covers 99.7% of note starts in the training data (a 1/4 grid only 97.2%: batch 1 has far more triplets than the test songs, 1.6% of starts and 5% of slider ends in 111 of 379 maps) (a short window of frames around each tick). This makes every song look the same regardless of BPM, so the model learns "what happens on a half beat", not milliseconds.
 - **Labels per tick** from each difficulty: nothing / circle / slider start / slider end / spinner; slider length in ticks; new combo.
 - **Conditioning per difficulty:** star rating, BPM, CS/AR/OD.
 - A PyTorch `Dataset` that serves windows of 32 beats (384 ticks) with labels, plus the song-level train/validation split (90/10 of the non-test songs).
 
 **Done when:** a notebook can plot, for any difficulty, the spectrogram with the human notes on top, and the dataset loads a batch in milliseconds.
+
+**Progress:** step 8 done (2026-12-05).
+- Labels for 2,077 difficulties: 1,733 train / 135 val / 209 test (461 / 45 / 43 songs), 10.6M ticks, 1.05M objects, 0.28% not within 3 ms of a 1/12 tick (1/8, 1/16, unsnapped). About 1 tick in 10 holds an object. 45,483 training windows of 32 beats.
+- Vocals separated for all 550 songs (Demucs `htdemucs` on MPS, ~16 s per song, 2.5 h in all, 554 MB). One mp3 with a damaged frame needed an ffmpeg fallback (`songs.load_audio`). Median song has audible vocals in 72% of frames; 44 songs are (nearly) instrumental.
+- Features: 163 channels × ~10 ms, 3.2 GB for 550 songs (60-387 s each), no NaNs. Labels 207 MB.
+- A batch of 32 windows loads in ~21 ms. Expanding each tick's 17-frame window on the GPU takes ~70 ms per batch; step 9's model should run its first convolution over the frames and then pick out the ticks, instead of expanding every tick's window.
+- Notebook `03_training_data.ipynb`: notes over mix and vocal spectrograms (e.g. a mapper switching to the vocals when they come in), label counts, a sample batch, One Last Kiss mix vs vocals.
 
 ### Step 9: Rhythm model
 
@@ -58,7 +67,7 @@ Predict, for every 1/12 tick, whether a mapper puts an object there, given the m
 - **Outputs per tick:** object start probability, and (head 2) circle vs slider start, and slider length class (1/4, 1/2, 3/4, 1, 1.5, 2 beats).
 - **Training:** cross-entropy with class weighting (most ticks are empty), early stopping on validation F1.
 - **Decoding:** pick ticks above a threshold chosen to hit the target density, then apply the v1 constraints (no overlapping sliders, gaps fill rules optional).
-- **Ablations to run**, each on the test set: no context (single tick), no star conditioning, onset envelope only vs full mel. These say what the model actually uses.
+- **Ablations to run**, each on the test set: no context (single tick), no star conditioning, onset envelope only vs full mel, full mix only vs mix + vocal track. These say what the model actually uses. Also report rhythm F1 on vocal-led test songs separately, where the vocal track should help most.
 
 **Done when:** test-set rhythm F1 > 0.65 with oracle timing, and the star calibration still lands within 0.15. Report per-snap recall (1/1, 1/2, 1/4) and density error per star band.
 
@@ -107,7 +116,7 @@ v1 puts the grid half a beat out on about 1 song in 9. Every ranked map is a lab
 | Step | Mostly | Time |
 |---|---|---|
 | 7 Dataset | waiting on downloads | 5-6 hours of downloading, spread over sessions |
-| 8 Pipeline | code | 1 session |
+| 8 Pipeline | code + one vocal-separation run | 1-2 sessions (separation runs in the background, 1-2 hours) |
 | 9 Rhythm model | experiments | 2-4 sessions |
 | 10 Integration | code + evaluation | 1 session |
 | 11 Placement model | experiments | 2-4 sessions |

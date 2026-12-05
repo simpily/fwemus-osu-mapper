@@ -5,6 +5,9 @@ torchaudio
 librosa
 soundfile
 
+# v2 training data: vocal separation (step 8)
+demucs
+
 # data collection
 requests
 python-dotenv
