@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 = play-test fixes. (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes. (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -117,6 +117,8 @@ Predict, for every 1/12 tick, whether a mapper puts an object there, given the m
 - Baseline: One Last Kiss maps in `outputs/baseline/v1.2/` (docs/BASELINE.md).
 
 **v1.2.1 (2026-12-05): play-test fixes.** The One Last Kiss play-test found the 224 BPM map's long sliders awkward (612 px/s, faster than almost any ranked map) and the 112 BPM map boring (sparse rhythm made hard with x1.9 spacing). Changes: slider multiplier from BPM and stars (ranked fit: px/s = 20.2 + 1.066·BPM + 57.5·stars), slides over 1 beat become repeat sliders (ranked 3.5-5.5★ maps: 1-3% of slides are longer), a lower threshold for 1/4 ticks (0.65; 1/4 count 0.61x → about 1.0x of human on validation songs, same F1), and the star search may widen spacing only to x1.35 before adding notes. Full evaluation: F1 0.71 (unchanged), better than v1 on 94 of 94, stars all within 0.15; 1/4 share 0.02 → 0.06 (human 0.08), half-beat spacing 117 → 105 px (human 111). Sliders are still too few (0.27 vs 0.49).
+
+**v1.2.2 (2026-12-05):** slides the model wants 1.25-1.75 beats long are cut to one beat instead of becoming 0.75-beat repeat sliders (their bounce landed off the music's grid; 5% of ranked repeats). Fixed the odd start of One Last Kiss in play-testing. The full evaluation was not re-run for this change.
 
 ### Step 11: Placement model
 

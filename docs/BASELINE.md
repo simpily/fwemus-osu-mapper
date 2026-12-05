@@ -60,4 +60,20 @@ Map: `outputs/baseline/v1.2.1/` (difficulty "fwemu's Insane (v1.2.1)", so it sit
 | Half-beat spacing | 131 px | 143 px |
 | Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
 
-Play-test: pending.
+Play-test (2026-12-05): way more fun than v1.2. The sliders at the start of the song still feel a bit weird.
+
+## v1.2.2 (slider repeats)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.2.2)"
+
+Map: `outputs/baseline/v1.2.2/`. The odd start in v1.2.1 came from sliders the model wanted 1.5 beats long, which v1.2.1 split into two 0.75-beat slides: the bounce landed off the music's grid (at the song's real 112 BPM, 3/8 of a beat). Only 5% of ranked repeat sliders use 0.75-beat slides (47% use 1/4 beat, 23% use 1/2). Now a 2-beat slider becomes two 1-beat slides and 1.25-1.75 beats are cut to one beat.
+
+| | v1.2.1 | v1.2.2 |
+|---|---|---|
+| Objects | 515 | 515 |
+| Sliders (1/2 beat, 1 beat, 1 beat x2, 0.75 beat x2) | 91 / 128 / 13 / 30 | 91 / 158 / 13 / 0 |
+| Stars (target 4.5) | 4.46 | 4.60 |
+| Half-beat spacing | 143 px | 154 px |
+| Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Play-test (2026-12-05): the start feels better now.

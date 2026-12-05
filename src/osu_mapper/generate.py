@@ -287,8 +287,10 @@ def model_sliders(notes: list[Note], probs, st: Settings,
     most likely end tick within 2 beats; if that end is not at least 1/4 beat
     before the next note, the slider doesn't fit this rhythm and the note
     stays a circle (forcing it shorter made a third of the notes 1/4-beat
-    sliders). Sliders longer than MAX_SLIDE_BEATS become a repeat slider of
-    half the length (ranked maps almost never slide over a beat at once)."""
+    sliders). Ranked maps almost never slide over a beat at once: a 2-beat
+    slider becomes two 1-beat slides, and 1.25-1.75 beats are cut to one
+    beat. (Halving those gave 0.75-beat repeats, whose bounce lands off the
+    music's grid; only 5% of ranked repeat sliders have them. Play-test.)"""
     end4, kind4 = probs.end[::3], probs.kind[::3]
     for i, a in enumerate(notes):
         q = a.tick
@@ -300,8 +302,10 @@ def model_sliders(notes: list[Note], probs, st: Settings,
             continue
         n = e - q                              # quarter beats
         if n > 4 * MAX_SLIDE_BEATS:
-            n -= n % 2                         # even, so half stays on the grid
-            a.slides, a.slider_beats = 2, n / 8
+            if n == 8 * MAX_SLIDE_BEATS:       # 2 beats: two 1-beat slides
+                a.slides, a.slider_beats = 2, MAX_SLIDE_BEATS
+            else:                              # 1.25-1.75 beats: cut to 1 beat
+                a.slider_beats = MAX_SLIDE_BEATS
         else:
             a.slider_beats = n / 4
     return notes

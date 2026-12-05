@@ -164,7 +164,12 @@ def test_long_slides_become_repeats():
     pr.end[48 + 18] = 0.95       # ... and wants 1.5 beats (6 quarter ticks)
     notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
     s = next(n for n in notes if n.tick == 16)
-    assert s.slides == 2 and s.slider_beats == 0.75
+    assert s.slides == 1 and s.slider_beats == 1.0     # 1.5 beats: cut to one beat
+    pr.start[48 + 24] = 0.05     # room for 2 beats
+    pr.end[48 + 18], pr.end[48 + 24] = 0.01, 0.95
+    notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
+    s = next(n for n in notes if n.tick == 16)
+    assert s.slides == 2 and s.slider_beats == 1.0     # 2 beats: two 1-beat slides
     assert all(n.slider_beats <= 1.0 for n in notes)
 
 
