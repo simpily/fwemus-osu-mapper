@@ -60,6 +60,17 @@ class Progress:
         self._end_item()
         self._write()
 
+    def update(self, done: int, current: str, seconds_per_item: Optional[float] = None,
+               write: bool = True) -> None:
+        """Set progress directly (for jobs counted in steps, like training)."""
+        self.state["done"] = done
+        self.state["current"] = current
+        self.state["item_started"] = None
+        if seconds_per_item is not None:
+            self.state["seconds_per_item"] = seconds_per_item
+        if write:
+            self._write()
+
     def finish(self) -> None:
         self.state["finished"] = time.time()
         self.state["current"] = None

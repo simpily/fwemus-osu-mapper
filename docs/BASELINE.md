@@ -8,7 +8,7 @@ Every version maps this song with the same settings, so the maps can be played a
 
 ## v1 (rule-based)
 
-    python scripts/generate_v1.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0
+    python scripts/generate.py --rhythm rules "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0
 
 | | v1 |
 |---|---|
@@ -24,3 +24,20 @@ Every version maps this song with the same settings, so the maps can be played a
 No human map is available for this song, so there is no rhythm F1; it is judged by playing it.
 
 Play-test (2026-12-05): the timing feels odd. The notes follow whatever sound is loudest (mostly the beat and synths), not the vocal line a player expects to click to.
+
+## v2 (rhythm model, step 10)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0
+
+The detected timing is still 224 BPM (double the song's ~112). As the baseline rule says, the official v2 map uses it; a second map with the true tempo is made for comparison (`--bpm 112 --offset 68 --diff-name "fwemu's Insane (112 BPM)"`).
+
+| | v1 | v2 (224 BPM, detected) | v2 (112 BPM) |
+|---|---|---|---|
+| Objects | 747 | 525 | 533 |
+| Sliders | 44% | 50% | 23% |
+| 1/4 notes (of its BPM) | 7% | 0% | 13% |
+| Stars (target 4.5) | 4.58 | 4.49 | 4.49 |
+| Half-beat spacing | 75 px | 131 px | 210 px |
+| Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+
+v2 places about 30% fewer notes than v1 and spreads them further apart to reach the same stars. Play-test: pending.

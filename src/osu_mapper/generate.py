@@ -1,6 +1,8 @@
-"""v1 baseline generator: audio -> beatmap with hand-written rules.
+"""Audio -> beatmap. v1 uses hand-written rules for everything; v2 (roadmap
+step 10) takes steps 2-3 (rhythm, sliders) and the new combos from the
+trained rhythm model instead (pass `probs` from rhythm_infer.predict_song).
 
-Pipeline:
+Pipeline (v1):
   1. timing: one BPM + offset (audio.estimate_timing)
   2. rhythm: score every 1/4 tick by onset strength, pick 1/1 and 1/2 notes up
      to a target density, add 1/4 notes only between two picked notes
@@ -14,6 +16,12 @@ Pipeline:
   5. combos (new combo on the first object of each bar), simple hitsounds
   6. optional star calibration: rescale spacing until rosu-pp gives the
      target star rating
+
+v2 differences: the notes are the model's most likely ticks on the 1/4 grid
+(as many as it gives p > 0.8, scaled by the star calibration), a note
+becomes a slider where the model says slider, ending at the tick the model
+finds most likely for an end (before the next note, at most 2 beats), and
+new combos follow the model (p > 0.5, at most 16 objects per combo).
 
 Targets per star rating (density, CS/AR/OD/HP, slider velocity, spacing)
 come from the ranked dataset (3-5.5 stars, step 4 of the roadmap).
@@ -99,6 +107,7 @@ class Note:
     curve: list = field(default_factory=list)
     curve_type: str = "L"
     end_pos: tuple[float, float] = (0.0, 0.0)
+    nc_prob: Optional[float] = None   # v2: the model's new-combo probability
 
 
 # --------------------------------------------------------------------------
@@ -213,19 +222,73 @@ def assign_sliders(notes: list[Note], audio: Audio, timing: TimingEstimate,
             made += 1
         notes = [n for j, n in enumerate(notes) if j not in drop]
 
+    add_repeats(notes, st, rng)
+    return notes
+
+
+def add_repeats(notes: list[Note], st: Settings, rng: np.random.Generator) -> None:
     for n in notes:  # some long sliders get a repeat instead
         if n.slider_beats >= 1.0 and rng.random() < st.repeat_share * 2:
             n.slides = 2
             n.slider_beats /= 2
+
+
+# --------------------------------------------------------------------------
+# v2: rhythm and sliders from the model
+# --------------------------------------------------------------------------
+
+MAX_COMBO = 16
+# The start head was trained with positive weight 4, which moves its
+# probabilities up: p > 0.8 (sigmoid(log 4)) is where a calibrated model
+# would say 0.5. It matches human density: 0.96x on the validation songs,
+# 0.99x on the test songs (p > 0.5 gives 1.5x).
+DENSITY_THRESHOLD = 0.8
+
+
+def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
+    """Notes on the 1/4 grid (every third 1/12 tick): the `count` most likely
+    ticks, or those above DENSITY_THRESHOLD. 1/3 and 1/6 ticks are skipped (the model
+    picks them for under 2% of human triplets: step 9)."""
+    from .rhythm_eval import pick_starts
+
+    p4 = probs.start[::3]
+    ticks = pick_starts(p4, threshold=None if count else DENSITY_THRESHOLD, count=count, min_gap=1)
+    return [Note(tick=int(q), time=float(probs.time_ms[3 * q]), strength=float(2 * p4[q]),
+                 nc_prob=float(probs.new_combo[3 * q])) for q in ticks]
+
+
+def model_sliders(notes: list[Note], probs, st: Settings,
+                  rng: np.random.Generator) -> list[Note]:
+    """Sliders where the model prefers slider over circle. Each ends on its
+    most likely end tick within 2 beats; if that end is not at least 1/4 beat
+    before the next note, the slider doesn't fit this rhythm and the note
+    stays a circle (forcing it shorter made a third of the notes 1/4-beat
+    sliders)."""
+    end4, kind4 = probs.end[::3], probs.kind[::3]
+    for i, a in enumerate(notes):
+        q = a.tick
+        last = min(q + 8, len(end4) - 1)
+        if kind4[q, 1] <= kind4[q, 0] or last < q + 1:
+            continue
+        e = q + 1 + int(np.argmax(end4[q + 1:last + 1]))
+        if i + 1 < len(notes) and e > notes[i + 1].tick - 1:
+            continue
+        a.slider_beats = (e - q) / 4
+    add_repeats(notes, st, rng)
     return notes
 
 
 def assign_combos_and_hitsounds(notes: list[Note]) -> None:
     bar = None
+    combo = 0
     for i, n in enumerate(notes):
         this_bar = n.tick // 16
         long_gap = i > 0 and n.tick - notes[i - 1].tick > 16
-        n.new_combo = i == 0 or this_bar != bar or long_gap
+        if n.nc_prob is None:   # v1: a new combo every bar
+            n.new_combo = i == 0 or this_bar != bar or long_gap
+        else:                   # v2: where the model puts them
+            n.new_combo = i == 0 or long_gap or n.nc_prob > 0.5 or combo >= MAX_COMBO
+        combo = 1 if n.new_combo else combo + 1
         bar = this_bar
         beat_in_bar = (n.tick % 16) // 4
         if n.tick % 4 == 0 and beat_in_bar in (1, 3):
@@ -447,20 +510,31 @@ class Result:
 
 
 def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filename: str,
-             title: str, artist: str, calibrate: bool = True) -> Result:
+             title: str, artist: str, calibrate: bool = True, probs=None) -> Result:
     """Build a map. With calibrate, search the spacing scale (and, when the
     spacing limits can't reach the target, the density) until rosu-pp gives
-    the target star rating within 0.1."""
+    the target star rating within 0.1.
+
+    probs (rhythm_infer.TickProbs, v2): rhythm, sliders and combos from the
+    model; density then scales the model's own note count (p > 0.8)."""
     radius = 54.4 - 4.48 * st.cs
     min_scale = max(0.5, 1.8 * radius / st.spacing)   # 1/2-beat notes never overlap
     max_scale = 2.2
 
+    base_count = len(model_rhythm(probs)) if probs is not None else 0
+
     def make(density: float, scale: float):
         cfg = replace(st, density=density)
-        notes = pick_rhythm(audio, timing, cfg)
-        if not notes:
-            raise ValueError("no notes found (is the audio silent?)")
-        notes = assign_sliders(notes, audio, timing, cfg, np.random.default_rng(st.seed + 1))
+        if probs is not None:
+            notes = model_rhythm(probs, count=max(1, round(base_count * density / st.density)))
+            if not base_count:
+                raise ValueError("the rhythm model found no notes (is the audio silent?)")
+            notes = model_sliders(notes, probs, cfg, np.random.default_rng(st.seed + 1))
+        else:
+            notes = pick_rhythm(audio, timing, cfg)
+            if not notes:
+                raise ValueError("no notes found (is the audio silent?)")
+            notes = assign_sliders(notes, audio, timing, cfg, np.random.default_rng(st.seed + 1))
         assign_combos_and_hitsounds(notes)
         place(notes, cfg, timing, np.random.default_rng(st.seed + 2), scale)
         bm = build_beatmap(notes, timing, cfg, audio_filename=audio_filename,

@@ -1,0 +1,146 @@
+"""Step 9: rhythm model shapes, loss, ablation masks, note picking."""
+import numpy as np
+import torch
+
+from osu_mapper.dataset import MAX_FRAMES, WINDOW
+from osu_mapper.features import CH_MIX_MEL, CH_MIX_ONSET, CH_VOC_MEL, CH_VOC_ONSET, CHANNELS
+from osu_mapper.rhythm_eval import pick_starts
+from osu_mapper.rhythm_model import RhythmConfig, RhythmModel, channel_mask, rhythm_loss
+
+
+def fake_batch(B=2, W=WINDOW, F=600, K=17):
+    g = torch.Generator().manual_seed(0)
+    idx = torch.randint(0, F, (B, W, K), generator=g)
+    start = torch.zeros(B, W, dtype=torch.long)
+    start[:, ::12] = 1
+    start[:, 6::24] = 2
+    end = torch.zeros(B, W, dtype=torch.long)
+    end[:, 18::24] = 1
+    valid = torch.ones(B, W, dtype=torch.bool)
+    valid[1, 300:] = False
+    return {
+        "frames": (torch.rand(B, CHANNELS, F, generator=g) * -80).half(),
+        "frame_idx": idx, "audio_mask": torch.ones(B, W, K, dtype=torch.bool),
+        "sub": torch.arange(W).remainder(12).expand(B, W), "beat_in_bar": (torch.arange(W) // 12 % 4).expand(B, W),
+        "start": start, "end": end, "new_combo": (start > 0).long() * (torch.arange(W) % 48 == 0),
+        "valid": valid, "cond": torch.rand(B, 7, generator=g),
+    }
+
+
+def test_forward_shapes_and_loss_backward():
+    model = RhythmModel(RhythmConfig(layers=2))
+    b = fake_batch()
+    out = model(b)
+    assert out["start"].shape == (2, WINDOW) and out["kind"].shape == (2, WINDOW, 3)
+    loss, parts = rhythm_loss(out, b)
+    assert torch.isfinite(loss) and set(parts) == {"start", "kind", "end", "new_combo"}
+    loss.backward()
+    assert model.head_start.weight.grad is not None
+
+
+def test_padding_does_not_change_valid_outputs():
+    """Ticks marked invalid must not leak into the others (attention mask)."""
+    torch.manual_seed(0)
+    model = RhythmModel(RhythmConfig(layers=2, dropout=0.0)).eval()
+    b = fake_batch()
+    with torch.no_grad():
+        a = model(b)["start"][1, :300]
+        b2 = dict(b)
+        b2["sub"] = b["sub"].clone()
+        b2["sub"][1, 300:] = 5   # change only padded ticks
+        c = model(b2)["start"][1, :300]
+    assert torch.allclose(a, c, atol=1e-5)
+
+
+def test_channel_masks():
+    keep = channel_mask(RhythmConfig(use_vocals=False))
+    assert keep[CH_MIX_MEL].all() and not keep[CH_VOC_MEL].any() and not keep[CH_VOC_ONSET]
+    keep = channel_mask(RhythmConfig(onset_only=True))
+    assert keep[CH_MIX_ONSET] and keep[CH_VOC_ONSET] and not keep[CH_MIX_MEL].any()
+    keep = channel_mask(RhythmConfig(onset_only=True, use_vocals=False))
+    assert keep[CH_MIX_ONSET] and not keep[CH_VOC_ONSET]
+
+
+def test_vocals_hidden_means_vocals_ignored():
+    model = RhythmModel(RhythmConfig(layers=1, use_vocals=False, dropout=0.0)).eval()
+    b = fake_batch()
+    b2 = dict(b)
+    f = b["frames"].clone()
+    f[:, CH_VOC_MEL] = 0
+    b2["frames"] = f
+    with torch.no_grad():
+        assert torch.allclose(model(b)["start"], model(b2)["start"])
+
+
+def test_pick_starts():
+    p = np.array([0.1, 0.9, 0.8, 0.2, 0.7, 0.1, 0.6, 0.65, 0.1])
+    assert pick_starts(p, threshold=0.5).tolist() == [1, 4, 7]   # 2 and 6 lose to neighbours
+    assert pick_starts(p, count=2).tolist() == [1, 4]
+    assert pick_starts(p, count=10).tolist() == [1, 4, 7]
+    assert pick_starts(np.zeros(5), threshold=0.5).tolist() == []
+    flat = np.full(6, 0.9)
+    got = pick_starts(flat, threshold=0.5)
+    assert len(got) >= 1 and np.all(np.diff(got) >= 2)
+
+
+# --- step 10: generator side ---------------------------------------------
+
+from types import SimpleNamespace
+
+from osu_mapper.generate import (DENSITY_THRESHOLD, MAX_COMBO, Settings, assign_combos_and_hitsounds,
+                                 model_rhythm, model_sliders)
+from osu_mapper.rhythm_infer import tick_map
+
+
+def fake_probs(n4=40):
+    """1/12 grid with notes on beats (p 0.95), circles except on beat 0 and
+    beat 4, whose best slider ends are half a beat and 2 beats later."""
+    n = n4 * 3
+    start = np.full(n, 0.05)
+    start[::12] = 0.95
+    start[6::12] = 0.6           # off-beats: under the density threshold
+    kind = np.tile([0.9, 0.1, 0.0], (n, 1))
+    end = np.full(n, 0.01)
+    kind[0] = kind[48] = [0.1, 0.9, 0.0]
+    end[12] = 0.9                # slider from beat 0 ends on beat 1 (= next note: no room)
+    end[6] = 0.95                # ... but its best end is half a beat: fits
+    end[48 + 24] = 0.9           # slider from beat 4 wants 2 beats: next note is 1 beat away
+    return SimpleNamespace(time_ms=np.arange(n) * 25.0, start=start, kind=kind, end=end,
+                           new_combo=np.where(np.arange(n) % 48 == 0, 0.9, 0.1))
+
+
+def test_model_rhythm_density_and_grid():
+    pr = fake_probs()
+    notes = model_rhythm(pr)
+    assert DENSITY_THRESHOLD > 0.6
+    assert [n.tick for n in notes] == list(range(0, 40, 4))       # beats only, 1/4-grid ticks
+    assert notes[1].time == pr.time_ms[12]
+    more = model_rhythm(pr, count=15)
+    assert len(more) == 15 and all(n.tick % 2 == 0 for n in more)  # then the off-beats
+
+
+def test_model_sliders_fit_or_stay_circles():
+    pr = fake_probs()
+    notes = model_sliders(model_rhythm(pr), pr, Settings(repeat_share=0.0), np.random.default_rng(0))
+    assert notes[0].slider_beats == 0.5     # its most likely end, before the next note
+    assert notes[4].slider_beats == 0       # wanted 2 beats, next note after 1: circle
+    assert all(n.slider_beats == 0 for k, n in enumerate(notes) if k not in (0, 4))
+
+
+def test_model_combos():
+    pr = fake_probs(n4=4 * 80)
+    notes = model_rhythm(pr)
+    assign_combos_and_hitsounds(notes)
+    assert notes[0].new_combo and notes[4].new_combo and not notes[1].new_combo
+    run = longest = 0
+    for n in notes:
+        run = 1 if n.new_combo else run + 1
+        longest = max(longest, run)
+    assert longest <= MAX_COMBO
+
+
+def test_tick_map_lines_up_with_v1_grid():
+    m = tick_map(offset_ms=1030.0, beat_length=500.0, duration_ms=10_000)
+    assert m["time_ms"][0] == 30.0 and m["sub"][0] == 0
+    assert np.allclose(np.diff(m["time_ms"]), 500 / 12)
+    assert len(m["time_ms"]) % 3 == 0 and m["time_ms"][-3] < 9500

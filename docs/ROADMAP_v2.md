@@ -71,6 +71,24 @@ Predict, for every 1/12 tick, whether a mapper puts an object there, given the m
 
 **Done when:** test-set rhythm F1 > 0.65 with oracle timing, and the star calibration still lands within 0.15. Report per-snap recall (1/1, 1/2, 1/4) and density error per star band.
 
+**Progress (2026-12-05): done.** Two models trained (1.8 M parameters, about 1.5 h each on the Mac's GPU): `main` (mix + vocal track) and `no_vocals` (mix only). Both stopped improving after 2-4 epochs; best validation F1 0.746 and 0.744. Test results (`scripts/eval_rhythm.py`, 94 step 6 difficulties, human timing, rhythm F1 at ±20 ms, median):
+
+| | F1 |
+|---|---|
+| v1 rules | 0.592 |
+| note on every half beat | 0.656 |
+| main, human density | **0.738** |
+| main, v1's note count | 0.728 |
+| main, its own density (p > 0.5) | 0.725 |
+| no_vocals, human density | 0.741 |
+| another human mapper | 0.749 |
+
+- Beats v1 in every star band (by 0.13-0.16) and is within 0.01 of a second human mapper. At p > 0.5 it places 1.5x the human's notes (the start loss weights notes 4x, which moves the probabilities up); p > 0.8 (= sigmoid(log 4)) matches human density (0.96x val, 0.99x test) and scores F1 0.743 on its own. Step 10 uses 0.8.
+- Per-snap recall: 1/1 0.89, 1/2 0.62, 1/4 0.23, 1/3 almost never. The model is careful with 1/4 and misses triplets.
+- Slider vs circle on the matched notes: 70% right.
+- **Vocal track: no measurable gain.** main vs no_vocals mean difference −0.002 (main better on 45 of 94). By the songs' vocal share: <50% vocals −0.018, 50-80% +0.003, >80% (vocal-led, 16 difficulties) +0.006. Ranked maps mostly follow the instruments, and the mix already contains the vocals, so the model learns the same thing either way. v1's "notes on the loudest sound" problem is fixed by learning from maps, not by the vocal track. Keep `main` (no cost to keep the vocals, and the lyric idea later needs them).
+- Not run yet: the no-context, no-stars and onset-only ablations (the flags exist in `train_rhythm.py`), and the star calibration check, which belongs to step 10.
+
 ### Step 10: Plug the rhythm model into the generator
 
 - `generate.py` takes the rhythm (and slider decisions) from the model instead of `pick_rhythm` / `assign_sliders`, behind a `--rhythm model|rules` switch so v1 stays available.
@@ -78,6 +96,23 @@ Predict, for every 1/12 tick, whether a mapper puts an object there, given the m
 - Re-run the full evaluation with detected timing; generate the three sample maps again for playtesting.
 
 **Done when:** the full evaluation beats v1 on rhythm F1 with detected timing, with zero playability errors, and you've played the samples.
+
+**Progress (2026-12-05): done, waiting on play-testing.** `scripts/generate.py` (v2 by default, `--rhythm rules` for v1) runs Demucs, the rhythm model and the v1 placement and star calibration. Notes are the model's most likely 1/4-grid ticks above p 0.8 (human density, step 9), scaled by the star search; sliders where the model says slider and its most likely end fits before the next note (otherwise a circle: forcing a shorter end made a third of the notes 1/4-beat sliders); new combos from the model, at most 16 per combo. Full evaluation (`scripts/eval_v1.py --rhythm model`, 94 difficulties, detected timing):
+
+| | v1 | v2 | human |
+|---|---|---|---|
+| Rhythm F1 ±20 ms, detected timing | 0.59 | **0.71** | 0.75 (other mapper) |
+| Rhythm F1, oracle timing | 0.59 | 0.72 | |
+| Better than v1 | | 93 of 94 | |
+| Stars within 0.15 of target | | 100% (worst 0.10) | |
+| Objects per beat | 1.26 | 1.18 | 1.16 |
+| Slider share | 0.46 | 0.29 | 0.49 |
+| 1/4 share | 0.10 | 0.02 | 0.08 |
+| Out of field / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 | |
+
+- Too few sliders and 1/4 notes: the slider rule turns sliders that don't fit into circles, and at human density the model keeps mostly 1/1 and 1/2 notes. Fixes for later: let the slider head pick among ends that fit, and give 1/4 ticks their own threshold.
+- Letting the model choose the BPM octave did not work: its confidence picked the right one on only 2-28 of 43 test songs, against 36 for the detected BPM as it is. Double or half BPM stays a timing problem (`--bpm`).
+- Baseline: One Last Kiss maps in `outputs/baseline/v2/` (docs/BASELINE.md).
 
 ### Step 11: Placement model
 

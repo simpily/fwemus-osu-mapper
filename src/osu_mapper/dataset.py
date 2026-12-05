@@ -111,29 +111,59 @@ class RhythmDataset(Dataset):
         if self.jitter and self.stride > 1:
             s = int(min(max(s + self.rng.integers(-self.stride // 2, self.stride // 2 + 1), 0),
                         max(n - self.window, 0)))
-        e = min(s + self.window, n)
-        w = e - s
-        feats = self.features(self.df.song_key[i])
-        idx, inside = frame_index(m["time_ms"][s:e], self.offsets, feats.shape[1])
-        lo = int(idx.min())
-        hi = min(int(idx.max()) + 1, lo + MAX_FRAMES)
-        inside &= idx < hi
-        frames = np.zeros((CHANNELS, MAX_FRAMES), np.float16)
-        frames[:, :hi - lo] = feats[:, lo:hi]
-        fidx = np.zeros((self.window, len(self.offsets)), np.int64)
-        fidx[:w] = np.clip(idx - lo, 0, MAX_FRAMES - 1)
-        mask = np.zeros((self.window, len(self.offsets)), bool)
-        mask[:w] = inside
-        out = {"frames": torch.from_numpy(frames), "frame_idx": torch.from_numpy(fidx),
-               "audio_mask": torch.from_numpy(mask),
-               "cond": torch.from_numpy(self.cond[i])}
-        for key in LABELS:
-            v = np.zeros(self.window, np.int64)
-            v[:w] = m[key][s:e]
-            out[key] = torch.from_numpy(v)
-        valid = np.zeros(self.window, bool)
-        valid[:w] = True
-        out["valid"] = torch.from_numpy(valid)
+        return self.window_at(i, s)
+
+    def window_at(self, i: int, s: int) -> dict:
+        """The window of difficulty i starting at tick s (no jitter)."""
+        out = window_item(self.maps[i], self.features(self.df.song_key[i]), self.cond[i], s,
+                          self.window, self.offsets)
         out["diff"] = i
         out["first_tick"] = s
         return out
+
+
+def window_item(m: dict, feats: np.ndarray, cond: np.ndarray, s: int, window: int = WINDOW,
+                offsets: np.ndarray = OFFSETS_MS) -> dict:
+    """One model input: ticks s..s+window of a tick map `m` (time_ms and the
+    LABELS; labels may be all zero when generating), the song's raw features
+    (CHANNELS, frames) and the scaled condition vector."""
+    n = len(m["time_ms"])
+    e = min(s + window, n)
+    w = e - s
+    idx, inside = frame_index(m["time_ms"][s:e], offsets, feats.shape[1])
+    lo = int(idx.min())
+    hi = min(int(idx.max()) + 1, lo + MAX_FRAMES)
+    inside &= idx < hi
+    frames = np.zeros((CHANNELS, MAX_FRAMES), np.float16)
+    frames[:, :hi - lo] = feats[:, lo:hi]
+    fidx = np.zeros((window, len(offsets)), np.int64)
+    fidx[:w] = np.clip(idx - lo, 0, MAX_FRAMES - 1)
+    mask = np.zeros((window, len(offsets)), bool)
+    mask[:w] = inside
+    out = {"frames": torch.from_numpy(frames), "frame_idx": torch.from_numpy(fidx),
+           "audio_mask": torch.from_numpy(mask),
+           "cond": torch.from_numpy(np.asarray(cond, dtype=np.float32))}
+    for key in LABELS:
+        v = np.zeros(window, np.int64)
+        v[:w] = m[key][s:e]
+        out[key] = torch.from_numpy(v)
+    valid = np.zeros(window, bool)
+    valid[:w] = True
+    out["valid"] = torch.from_numpy(valid)
+    return out
+
+
+def collate(batch: list[dict]) -> dict:
+    """Default collate, but `frames` cut to the longest span any item uses
+    (windows usually cover ~1,100 of the 4,096 frames)."""
+    out = torch.utils.data.default_collate(batch)
+    used = int(out["frame_idx"].max()) + 1
+    used = min(MAX_FRAMES, -(-used // 128) * 128)
+    out["frames"] = out["frames"][:, :, :used].contiguous()
+    return out
+
+
+def worker_init(worker_id: int) -> None:
+    """Different jitter per DataLoader worker."""
+    info = torch.utils.data.get_worker_info()
+    info.dataset.rng = np.random.default_rng(info.seed % 2**32)

@@ -1,4 +1,4 @@
-"""Step 6: measure the v1 generator against the ranked dataset.
+"""Step 6 (v1) and step 10 (v2): measure the generator against the ranked dataset.
 
 For every selected human difficulty (osu!standard, 3-5.5 stars, single BPM)
 generate a map for the same song at the same star rating, twice:
@@ -12,9 +12,11 @@ compared with the other human difficulty of the same set closest in stars
 Usage:
     python scripts/eval_v1.py                 # all 94 (~15-20 min)
     python scripts/eval_v1.py --limit 5
+    python scripts/eval_v1.py --rhythm model  # v2: the rhythm model (step 10)
 
-Output: data/processed/eval_v1.csv (one row per human difficulty) and a
-summary in the terminal (also saved to outputs/eval_v1_summary.txt).
+Output: data/processed/eval_<v1|v2>.csv (one row per human difficulty) and a
+summary in the terminal (also saved to outputs/eval_<v1|v2>_summary.txt; the
+v2 one also shows v1's numbers on the same difficulties).
 """
 
 from __future__ import annotations
@@ -66,8 +68,20 @@ def timing_error(bm: Beatmap, est: TimingEstimate) -> tuple[float, bool]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="only the first N sets")
-    ap.add_argument("--out", type=Path, default=ROOT / "data" / "processed" / "eval_v1.csv")
+    ap.add_argument("--rhythm", choices=("rules", "model"), default="rules")
+    ap.add_argument("--model", default="main", help="rhythm model name")
+    ap.add_argument("--out", type=Path)
     args = ap.parse_args()
+    ver = "v2" if args.rhythm == "model" else "v1"
+    args.out = args.out or ROOT / "data" / "processed" / f"eval_{ver}.csv"
+    model = song_key = None
+    if args.rhythm == "model":
+        from osu_mapper.rhythm_infer import load_rhythm_model, predict_song
+        from osu_mapper.songs import FEATURES
+
+        model = load_rhythm_model(args.model)
+        song_key = pd.read_csv(ROOT / "data" / "processed" / "v2_index.csv").drop_duplicates(
+            "set_id").set_index("set_id").song_key
 
     d = pd.read_csv(ROOT / "data" / "processed" / "difficulties.csv")
     sel = d[d.selected]
@@ -87,6 +101,7 @@ def main() -> int:
         audio = load(extract_audio(osz, first.audio_filename,
                                    tmp / f"{sid}{Path(first.audio_filename).suffix.lower()}"))
         est = estimate_timing(audio)
+        feats = np.load(FEATURES / f"{song_key[sid]}.npy", mmap_mode="r") if model else None
         for r in sel[sel.set_id == sid].itertuples():
             stars, human = maps[r.file]
             orc = oracle_timing(human)
@@ -96,9 +111,11 @@ def main() -> int:
                    "bpm_ok": bpm_ok, "offset_err_ms": round(err, 1)}
             h_times = [o.time for o in human.hit_objects]
             for name, timing in (("det", est), ("orc", orc)):
+                st = Settings.for_stars(stars, bpm=timing.bpm)
+                probs = predict_song(model, feats, timing, audio.duration_ms, st) if model else None
                 with redirect_stdout(io.StringIO()):
-                    res = generate(audio, timing, Settings.for_stars(stars, bpm=timing.bpm),
-                                   audio_filename="audio", title="", artist="")
+                    res = generate(audio, timing, st, audio_filename="audio", title="",
+                                   artist="", probs=probs)
                 g_times = [o.time for o in res.beatmap.hit_objects]
                 for tol in (20, 50):
                     f = rhythm_f1(g_times, h_times, tol)
@@ -129,42 +146,58 @@ def main() -> int:
     df = pd.DataFrame(rows)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.out, index=False)
-    summary = summarize(df)
+    ref = ROOT / "data" / "processed" / "eval_v1.csv"
+    summary = summarize(df, ver, pd.read_csv(ref) if ver == "v2" and ref.exists() else None)
     print(summary)
-    out_txt = ROOT / "outputs" / "eval_v1_summary.txt"
+    out_txt = ROOT / "outputs" / f"eval_{ver}_summary.txt"
     out_txt.parent.mkdir(parents=True, exist_ok=True)
     out_txt.write_text(summary)
     print(f"wrote {args.out} and {out_txt}")
     return 0
 
 
-def summarize(df: pd.DataFrame) -> str:
+def summarize(df: pd.DataFrame, ver: str = "v1", ref: pd.DataFrame = None) -> str:
     on_beat = df.bpm_ok & (df.offset_err_ms.abs() <= 10)
     m = lambda c, s=df: f"{s[c].median():.2f}"  # noqa: E731
+    if ref is not None:  # v1 on the same difficulties
+        ref = df[["set_id", "version"]].merge(ref, on=["set_id", "version"], how="left")
+        ref_on = ref[on_beat.to_numpy()]
     lines = [
-        f"\nv1 baseline on {len(df)} human difficulties ({df.set_id.nunique()} songs)\n",
+        f"\n{ver} on {len(df)} human difficulties ({df.set_id.nunique()} songs)\n",
         "Timing (detected)",
         f"  BPM right (up to x2): {df.bpm_ok.mean():.0%}   on the beat within 10 ms: {on_beat.mean():.0%}",
         "",
         "Rhythm F1 vs the human map (median)      +-20 ms   +-50 ms   precision  recall",
-        f"  v1, detected timing                    {m('det_f1_20')}      {m('det_f1_50')}      "
+        f"  {ver}, detected timing                    {m('det_f1_20')}      {m('det_f1_50')}      "
         f"{m('det_precision')}       {m('det_recall')}",
-        f"  v1, detected timing, on-beat songs     {m('det_f1_20', df[on_beat])}      "
+        f"  {ver}, detected timing, on-beat songs     {m('det_f1_20', df[on_beat])}      "
         f"{m('det_f1_50', df[on_beat])}",
-        f"  v1, oracle timing                      {m('orc_f1_20')}      {m('orc_f1_50')}      "
+        f"  {ver}, oracle timing                      {m('orc_f1_20')}      {m('orc_f1_50')}      "
         f"{m('orc_precision')}       {m('orc_recall')}",
         f"  human vs nearest other human diff      {m('hh_f1_20')}",
+    ]
+    if ref is not None:
+        better = (df.det_f1_20.to_numpy() > ref.det_f1_20.to_numpy()).sum()
+        lines += [
+            f"  v1, detected timing                    {m('det_f1_20', ref)}      {m('det_f1_50', ref)}      "
+            f"{m('det_precision', ref)}       {m('det_recall', ref)}",
+            f"  v1, detected timing, on-beat songs     {m('det_f1_20', ref_on)}      {m('det_f1_50', ref_on)}",
+            f"  v1, oracle timing                      {m('orc_f1_20', ref)}      {m('orc_f1_50', ref)}",
+            f"  {ver} better than v1 (detected timing) on {better} of {len(df)} difficulties",
+        ]
+    lines += [
         "",
         "Star rating (detected timing)",
         f"  |generated - target|: median {(df.det_stars - df.target_stars).abs().median():.2f}, "
         f"within 0.15: {((df.det_stars - df.target_stars).abs() <= 0.15).mean():.0%}, "
         f"worst {(df.det_stars - df.target_stars).abs().max():.2f}",
         "",
-        "Map shape (median)            v1      human",
+        f"Map shape (median)            {ver}      human" + ("       v1" if ref is not None else ""),
     ]
     for k in ("obj_per_beat", "slider_share", "quarter_share", "new_combo_share", "half_beat_spacing"):
-        lines.append(f"  {k:<26} {df['det_' + k].median():7.2f}  {df['human_' + k].median():7.2f}")
-    lines += ["", "Playability (v1, detected timing; totals over all maps / maps affected)",
+        lines.append(f"  {k:<26} {df['det_' + k].median():7.2f}  {df['human_' + k].median():7.2f}"
+                     + (f"  {ref['det_' + k].median():7.2f}" if ref is not None else ""))
+    lines += ["", f"Playability ({ver}, detected timing; totals over all maps / maps affected)",
               "  (close_overlaps also counts deliberate stacks, which human maps use a lot)"]
     for k in ("out_of_field", "time_overlaps", "off_grid", "close_overlaps"):
         lines.append(f"  {k:<16} {int(df['det_' + k].sum()):5d} / {int((df['det_' + k] > 0).sum())} maps"
