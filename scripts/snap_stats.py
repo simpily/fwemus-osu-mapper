@@ -1,17 +1,28 @@
 """Step 4: where do objects in ranked maps fall on the beat grid?
 
 Reads every .osz in data/raw, rates each osu!standard difficulty with
-rosu-pp, and for the selected ones (star band + single BPM by default)
-classifies every object's start, and every slider's end, by snap.
+rosu-pp, and classifies every object's start, and every slider's end, by snap.
+
+Columns in difficulties.csv that later steps rely on:
+    split      test (song in data/test_sets.tsv) or train
+    selected   test split, 3-5.5 stars, single BPM: the frozen evaluation set
+               (eval_timing.py, eval_v1.py)
+    trainable  train split, 2-7 stars, any BPM: v2 training data (beat
+               positions are measured per timing section, so BPM changes
+               are fine for training; the generator stays single-BPM)
+
+The summary and objects file cover the selected difficulties by default, or
+the trainable ones with --on train.
 
 Usage:
-    python scripts/snap_stats.py
-    python scripts/snap_stats.py --min-stars 0 --max-stars 99 --any-bpm
+    python scripts/snap_stats.py              # summary of the test (selected) maps
+    python scripts/snap_stats.py --on train   # summary of the training maps
 
 Output (data/processed/):
     difficulties.csv  one row per osu!standard difficulty (all of them),
                       with stars, BPM, object counts and snap shares
     objects.csv       one row per object in the selected difficulties
+    objects_train.csv the same for the trainable ones (with --on train)
 and a summary printed to the terminal.
 """
 
@@ -29,6 +40,15 @@ import rosu_pp_py as rosu
 
 from osu_mapper import Beatmap
 from osu_mapper.snaps import DIVISORS, TOLERANCE_MS, analyse, snap_label
+
+TRAIN_STARS = (2.0, 7.0)
+
+
+def load_test_ids(path: Path) -> set[str]:
+    if not path.exists():
+        return set()
+    return {line.split("\t")[0] for line in path.read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")}
 
 ROOT = Path(__file__).resolve().parents[1]
 LABELS = [snap_label(d) for d in DIVISORS] + ["off"]
@@ -62,7 +82,10 @@ def main() -> None:
     ap.add_argument("--max-stars", type=float, default=5.5)
     ap.add_argument("--any-bpm", action="store_true", help="include multi-BPM maps")
     ap.add_argument("--tol", type=float, default=TOLERANCE_MS, help="snap tolerance, ms")
+    ap.add_argument("--on", choices=("test", "train"), default="test",
+                    help="which maps the summary and objects file cover")
     args = ap.parse_args()
+    test_ids = load_test_ids(ROOT / "data" / "test_sets.tsv")
     args.out.mkdir(parents=True, exist_ok=True)
 
     diff_rows, obj_rows = [], []
@@ -74,7 +97,11 @@ def main() -> None:
     for set_id, name, text, bm in iter_std(args.raw):
         stars = rosu.Difficulty().calculate(rosu.Beatmap(content=text)).stars
         single = bm.is_single_bpm()
-        selected = args.min_stars <= stars <= args.max_stars and (single or args.any_bpm)
+        split = "test" if set_id in test_ids else "train"
+        selected = (split == "test" and args.min_stars <= stars <= args.max_stars
+                    and (single or args.any_bpm))
+        trainable = split == "train" and TRAIN_STARS[0] <= stars <= TRAIN_STARS[1]
+        summarise = selected if args.on == "test" else trainable
         snaps = analyse(bm, args.tol)
         c = Counter(snap_label(s.snap) for s in snaps)
         e = Counter(snap_label(s.end_snap) for s in snaps if s.kind == "slider")
@@ -82,7 +109,8 @@ def main() -> None:
         row = {
             "set_id": set_id, "file": name, "artist": bm.artist, "title": bm.title,
             "version": bm.version, "creator": bm.creator, "stars": round(stars, 3),
-            "main_bpm": bm.main_bpm, "single_bpm": single, "selected": selected,
+            "main_bpm": bm.main_bpm, "single_bpm": single, "split": split,
+            "selected": selected, "trainable": trainable,
             "cs": bm.difficulty("CircleSize"), "ar": bm.difficulty("ApproachRate"),
             "od": bm.difficulty("OverallDifficulty"),
             "slider_multiplier": bm.difficulty("SliderMultiplier", 1.4),
@@ -92,7 +120,7 @@ def main() -> None:
         row.update({f"start_{k}": round(v, 2) for k, v in pct(c, len(snaps)).items()})
         row.update({f"end_{k}": round(v, 2) for k, v in pct(e, kinds["slider"]).items()})
         diff_rows.append(row)
-        if not selected:
+        if not summarise:
             continue
 
         starts.update(c)
@@ -115,7 +143,8 @@ def main() -> None:
                 "rest_beats": "" if s.rest_beats is None else round(s.rest_beats, 4),
             })
 
-    for fname, rows in (("difficulties.csv", diff_rows), ("objects.csv", obj_rows)):
+    obj_name = "objects.csv" if args.on == "test" else "objects_train.csv"
+    for fname, rows in (("difficulties.csv", diff_rows), (obj_name, obj_rows)):
         with (args.out / fname).open("w", newline="", encoding="utf-8") as f:
             if rows:
                 w = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -125,9 +154,12 @@ def main() -> None:
     # -- summary -------------------------------------------------------------
     n_sel = len(per_map_off)
     n_obj, n_end = sum(starts.values()), sum(ends.values())
-    print(f"{len(diff_rows)} osu!standard difficulties, {n_sel} selected "
-          f"({args.min_stars}-{args.max_stars} stars, "
-          f"{'any BPM' if args.any_bpm else 'single BPM'}), {n_obj} objects, "
+    print(f"{len(diff_rows)} osu!standard difficulties "
+          f"({sum(r['split'] == 'train' for r in diff_rows)} train, "
+          f"{sum(r['split'] == 'test' for r in diff_rows)} test); summary of {n_sel} "
+          f"{'test (selected)' if args.on == 'test' else 'training (trainable)'} difficulties, "
+          f"{len({r['set_id'] for r in diff_rows if (r['selected'] if args.on == 'test' else r['trainable'])})} songs, "
+          f"{n_obj} objects, "
           f"tolerance {args.tol} ms\n")
     if not n_sel:
         return
@@ -156,7 +188,7 @@ def main() -> None:
     print("\nmost common rests from previous object's end (beats):")
     for k, v in rests.most_common(10):
         print(f"  {k:>6}: {100 * v / n_gap:5.1f}%")
-    print(f"\nwrote {args.out / 'difficulties.csv'} and {args.out / 'objects.csv'}")
+    print(f"\nwrote {args.out / 'difficulties.csv'} and {args.out / obj_name}")
 
 
 if __name__ == "__main__":

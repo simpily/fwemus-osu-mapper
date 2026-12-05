@@ -30,9 +30,11 @@ The 50 sets so far give 94 training-eligible difficulties; models need roughly 1
 
 - Download **500 more sets** in batches of 100 (about 1 hour and 1 GB each), skipping the 43 test songs. Stop at any batch to check disk use (about 20 GB free now).
 - Strip videos and storyboard images after download (10 of the first 50 sets had a video). Keep only the audio and the .osu files.
-- **Widen what counts as training data**: all osu!standard difficulties from 2 to 7 stars, not just 3-5.5, since the models are conditioned on the star rating. That roughly doubles the usable difficulties per set (3.6 per set instead of 1.9 in the first 50 sets). Single-BPM only for v2.
+- **Widen what counts as training data**: all osu!standard difficulties from 2 to 7 stars, not just 3-5.5, since the models are conditioned on the star rating. **Multi-BPM maps count too** (decided after batch 1): beat positions are measured per timing section, and the 105 multi-BPM training maps in batch 1 snap with 0.000% off-grid objects. That gives 3.5 training difficulties per set (2.6 if single-BPM only), against 1.9 under the step 6 rules. The *generator* stays single-BPM in v2.
 - Spread the sets over ranked years (2015-2026) so the data isn't only this year's style; add a `--year` option to the downloader.
 - Re-run `roundtrip_check.py` and `snap_stats.py` on the new data.
+
+**Progress:** step 7 done (2026-12-05, 5 batches): 549 sets on disk (2.6 GB), 1,868 training difficulties from 506 songs (3.7 per set; 389 multi-BPM), 936k objects, all round-tripping, every year 2015-2026 represented (143-188 difficulties each), stars balanced 2-6★ (~420 per 1★ band, 174 at 6-7★). 1 of 500 sets failed on all mirrors. Year-spread bug fixed after batch 1 (it skipped 2026). Next: step 8.
 
 **Done when:** about 1,800+ difficulties from 500+ songs, all round-tripping cleanly, and the step 4 snap table looks similar on the new data.
 
@@ -41,18 +43,18 @@ The 50 sets so far give 94 training-eligible difficulties; models need roughly 1
 One cached file per song, so training never touches audio decoding.
 
 - **Audio features per song:** log-mel spectrogram (80 bands, about 10 ms frames) plus the onset envelope, saved once per song (`data/processed/features/<set_id>.npz`).
-- **Beat-synchronous view:** sample the features at each 1/4-beat tick of the human map's timing (a short window of frames around each tick). This makes every song look the same regardless of BPM, so the model learns "what happens on a half beat", not milliseconds.
+- **Beat-synchronous view:** sample the features at each 1/12-beat tick of the human map's timing, per timing section. 1/12 holds 1/1, 1/2, 1/3, 1/4 and 1/6, which covers 99.7% of note starts in the training data (a 1/4 grid only 97.2%: batch 1 has far more triplets than the test songs, 1.6% of starts and 5% of slider ends in 111 of 379 maps) (a short window of frames around each tick). This makes every song look the same regardless of BPM, so the model learns "what happens on a half beat", not milliseconds.
 - **Labels per tick** from each difficulty: nothing / circle / slider start / slider end / spinner; slider length in ticks; new combo.
 - **Conditioning per difficulty:** star rating, BPM, CS/AR/OD.
-- A PyTorch `Dataset` that serves windows of 64 beats (256 ticks) with labels, plus the song-level train/validation split (90/10 of the non-test songs).
+- A PyTorch `Dataset` that serves windows of 32 beats (384 ticks) with labels, plus the song-level train/validation split (90/10 of the non-test songs).
 
 **Done when:** a notebook can plot, for any difficulty, the spectrogram with the human notes on top, and the dataset loads a batch in milliseconds.
 
 ### Step 9: Rhythm model
 
-Predict, for every 1/4 tick, whether a mapper puts an object there, given the music and the target stars.
+Predict, for every 1/12 tick, whether a mapper puts an object there, given the music and the target stars.
 
-- **Model:** a small 1D convolution over each tick's feature window, then a transformer encoder (4 layers, about 1-3 M parameters) across the 256 ticks so it sees several bars at once. Star rating and BPM enter as an added embedding.
+- **Model:** a small 1D convolution over each tick's feature window, then a transformer encoder (4 layers, about 1-3 M parameters) across the 384 ticks so it sees several bars at once. Star rating and BPM enter as an added embedding.
 - **Outputs per tick:** object start probability, and (head 2) circle vs slider start, and slider length class (1/4, 1/2, 3/4, 1, 1.5, 2 beats).
 - **Training:** cross-entropy with class weighting (most ticks are empty), early stopping on validation F1.
 - **Decoding:** pick ticks above a threshold chosen to hit the target density, then apply the v1 constraints (no overlapping sliders, gaps fill rules optional).
@@ -94,7 +96,7 @@ v1 puts the grid half a beat out on about 1 song in 9. Every ranked map is a lab
 
 ## Out of scope for v2
 
-- Variable BPM songs (v3 or later)
+- Generating maps for variable-BPM songs (v3 or later; multi-BPM maps are still used as training data)
 - Learned slider control points (v3)
 - A single end-to-end audio-to-map model (v3)
 - Song structure / climax detection and lyric-based mapping (parked ideas, after the base versions)

@@ -13,9 +13,11 @@ Generate osu!standard beatmaps from audio.
 
 1. osu! website -> Settings -> OAuth -> New OAuth Application (callback URL: http://localhost)
 2. `cp .env.example .env` and fill in the client ID and secret
-3. `python scripts/download_maps.py --count 50`
+3. `python scripts/download_maps.py --count 100 --years 2015-2026`
 
-Maps go to `data/raw/<set_id>.osz`, with a list in `data/raw/manifest.csv`.
+Maps go to `data/raw/<set_id>.osz`, with a list in `data/raw/manifest.csv`. `--years` spreads the sets over those years and their months; each set is stripped to its `.osu` files and audio (`--keep-all` keeps videos and images). Songs in the frozen test set, `data/test_sets.tsv` (the 43 songs used in step 6), are never downloaded again, including re-uploads of the same song.
+
+`python scripts/snap_stats.py` rebuilds `data/processed/difficulties.csv`, which marks each difficulty's `split` (train/test), `selected` (the test difficulties evaluated in step 6) and `trainable` (train split, 2–7★, any BPM: v2 training data). `--on train` summarises the training maps.
 
 ## Check the parser
 
