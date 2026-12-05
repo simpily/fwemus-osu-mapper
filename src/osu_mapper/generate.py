@@ -286,6 +286,17 @@ def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
                  nc_prob=float(probs.new_combo[3 * q])) for q in ticks]
 
 
+def _in_stream(notes: list[Note], i: int) -> bool:
+    """Note i is inside a stream: the previous note is 1/4 beat or less
+    before it, and the next one 1/2 beat or less after it (so a slider could
+    only be a 1/4-beat one with a 1/4 gap). Such notes stay circles
+    (v1.3.1, play-test of an 81-note stream in FREEDOM DiVE: sliders in
+    streams felt wrong; ranked 6-7 star maps have them on 2% of objects,
+    v1.3 put them on 7%)."""
+    return (0 < i < len(notes) - 1 and notes[i].tick - notes[i - 1].tick <= 1
+            and notes[i + 1].tick - notes[i].tick <= 2)
+
+
 def model_sliders(notes: list[Note], probs, st: Settings,
                   rng: np.random.Generator) -> list[Note]:
     """Sliders where the model prefers slider over circle (49% of notes, as
@@ -295,8 +306,9 @@ def model_sliders(notes: list[Note], probs, st: Settings,
     kept only 25% sliders; this gives about 45%, with the human mix of
     lengths). A 1/4-beat slider made that way needs end probability >=
     SHORT_END_MIN, or it stays a circle (without that, One Last Kiss at
-    112 BPM got a third of its notes as 1/4-beat sliders). The share of
-    sliders is then kept inside SLIDER_SHARE.
+    112 BPM got a third of its notes as 1/4-beat sliders). Notes inside
+    streams stay circles (_in_stream). The share of sliders is then kept
+    inside SLIDER_SHARE.
 
     Ranked maps almost never slide over a beat at once: a 2-beat slider
     becomes two 1-beat slides, and 1.25-1.75 beats are cut to one beat.
@@ -309,7 +321,7 @@ def model_sliders(notes: list[Note], probs, st: Settings,
         q = a.tick
         p_slider[i] = kind4[q, 1] / max(kind4[q, 0] + kind4[q, 1], 1e-9)
         last = min(q + 8, len(end4) - 1)
-        if last < q + 1:
+        if last < q + 1 or _in_stream(notes, i):
             continue
         e = q + 1 + int(np.argmax(end4[q + 1:last + 1]))
         if i + 1 < len(notes) and e > notes[i + 1].tick - 1:

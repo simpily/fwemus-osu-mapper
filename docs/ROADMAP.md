@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders. (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams. (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -121,6 +121,8 @@ Predict, for every 1/12 tick, whether a mapper puts an object there, given the m
 **v1.2.2 (2026-12-05):** slides the model wants 1.25-1.75 beats long are cut to one beat instead of becoming 0.75-beat repeat sliders (their bounce landed off the music's grid; 5% of ranked repeats). Fixed the odd start of One Last Kiss in play-testing. The full evaluation was not re-run for this change.
 
 **v1.3 (2026-12-05): sliders.** The model asks for a slider on 49% of notes (ranked maps: 49%), but v1.2 kept only half of them: a slider whose most likely end came after the next note became a circle. Now it takes the most likely end that fits (a 1/4-beat slider made that way needs end probability >= 0.2). Letting the slider absorb the next note instead was worse (F1 0.72 -> 0.61: those notes are real). Each map's slider share is kept within the 10th-90th percentile of ranked 3.5-5.5★ maps (0.32-0.61); the model alone gave One Last Kiss 0.83 and Fatal 0.17. Slider shapes: long sliders (120 px+) mix straight, gentle arcs, strong arcs (0.9-1.6 rad) and S-curves (cubic Bezier); 60-120 px straight or arc. v1 output is unchanged. Full evaluation: F1 0.71 (unchanged), better than v1 on 94 of 94, stars all within 0.15, no playability errors; slider share median 0.45 (p10-p90 0.32-0.61; human 0.49, 0.33-0.64; v1.2.1 0.27, 0.12-0.45).
+
+**v1.3.1 (2026-12-05): streams stay circles.** Play-test of xi "FREEDOM DiVE↓" at 7.2★ (no-vocals model): the 81-note stream felt weird with sliders in it. A note whose previous note is 1/4 beat or less before it and whose next note is 1/2 beat or less after it now stays a circle. Sliders strictly inside streams (two 1/4-spaced circles on each side): ranked 6-7★ maps 2.2% of objects, v1.3 7.2%, v1.3.1 0.9% (the rest are 1/2-beat sliders bridging two streams). The full evaluation was not re-run (the test set has few long streams). Play-test: feels better.
 
 ### Step 11: Placement model
 

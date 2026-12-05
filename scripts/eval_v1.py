@@ -72,7 +72,7 @@ def main() -> int:
     ap.add_argument("--model", default="main", help="rhythm model name")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
-    ver = "v1.3" if args.rhythm == "model" else "v1"
+    ver = "v1.3.1" if args.rhythm == "model" else "v1"
     args.out = args.out or ROOT / "data" / "processed" / f"eval_{ver}.csv"
     model = song_key = None
     if args.rhythm == "model":

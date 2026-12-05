@@ -222,3 +222,18 @@ def test_slider_styles_mix_only_for_the_model():
     assert kinds == {"wave", "straight", "arc"}
     assert all(s == "arc" for s, _ in (_slider_style(200.0, rng, False) for _ in range(50)))
     assert _slider_style(50.0, rng, True) == ("arc", 0.0)
+
+
+# --- v1.3.1: streams stay circles ------------------------------------------
+
+def test_notes_inside_streams_stay_circles():
+    pr = fake_probs()
+    pr.start[:] = 0.05
+    pr.start[0:36:3] = 0.95            # a 12-note stream of 1/4 notes (quarter ticks 0-11)
+    pr.start[3 * 16] = 0.95            # then a note on beat 4
+    pr.kind[:] = [0.1, 0.9, 0.0]       # the model wants sliders everywhere
+    pr.end[:] = 0.9
+    notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
+    assert [n.tick for n in notes] == list(range(12)) + [16]
+    assert all(n.slider_beats == 0 for n in notes[1:11])     # inside the stream: circles
+    assert notes[11].slider_beats > 0                       # the stream's last note has room
