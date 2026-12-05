@@ -87,7 +87,7 @@ def main() -> None:
     res.to_csv(PROCESSED / "eval_rhythm.csv", index=False)
 
     sel = res[res.selected == True]  # noqa: E712  the 94 step-6 difficulties
-    lines = [f"v2 rhythm models on the frozen test songs ({len(sel)} difficulties of 43 songs, "
+    lines = [f"v1.2 rhythm models on the frozen test songs ({len(sel)} difficulties of 43 songs, "
              f"the step 6 set; human map's timing)", "",
              f"{'Rhythm F1 at +-20 ms':44s}{'median':>8s}{'mean':>8s}"]
 

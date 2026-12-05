@@ -1,4 +1,4 @@
-"""v2 training data (roadmap step 8): audio features per song, and a 1/12-beat
+"""v1.2 training data (roadmap step 8): audio features per song, and a 1/12-beat
 tick grid with labels per difficulty.
 
 Audio features (one float16 .npy per song, shape (CHANNELS, frames), ~10 ms

@@ -1,4 +1,4 @@
-"""Train the v2 rhythm model (roadmap step 9).
+"""Train the v1.2 rhythm model (roadmap step 9).
 
     python scripts/train_rhythm.py --name main                    # mix + vocals
     python scripts/train_rhythm.py --name no_vocals --no-vocals   # ablation

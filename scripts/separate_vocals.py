@@ -1,4 +1,4 @@
-"""Separate the vocals of every v2 song with Demucs (roadmap step 8).
+"""Separate the vocals of every v1.2 song with Demucs (roadmap step 8).
 
     python scripts/separate_vocals.py              # all songs; resumes where it stopped
     python scripts/separate_vocals.py --limit 3    # a quick test

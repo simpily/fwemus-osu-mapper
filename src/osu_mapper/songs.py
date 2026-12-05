@@ -1,4 +1,4 @@
-"""The songs that v2 uses: one entry per distinct audio file.
+"""The songs that v1.2 uses: one entry per distinct audio file.
 
 A "song" is a (beatmapset, audio file) pair. Nearly every set has a single
 audio file; a few use different audio per difficulty, and those count as

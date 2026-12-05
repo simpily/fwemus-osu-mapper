@@ -1,4 +1,4 @@
-"""Audio -> beatmap. v1 uses hand-written rules for everything; v2 (roadmap
+"""Audio -> beatmap. v1 uses hand-written rules for everything; v1.2 (roadmap
 step 10) takes steps 2-3 (rhythm, sliders) and the new combos from the
 trained rhythm model instead (pass `probs` from rhythm_infer.predict_song).
 
@@ -17,7 +17,7 @@ Pipeline (v1):
   6. optional star calibration: rescale spacing until rosu-pp gives the
      target star rating
 
-v2 differences: the notes are the model's most likely ticks on the 1/4 grid
+v1.2 differences: the notes are the model's most likely ticks on the 1/4 grid
 (as many as it gives p > 0.8, scaled by the star calibration), a note
 becomes a slider where the model says slider, ending at the tick the model
 finds most likely for an end (before the next note, at most 2 beats), and
@@ -80,10 +80,18 @@ class Settings:
     seed: int = 0
 
     @classmethod
-    def for_stars(cls, stars: float, bpm: Optional[float] = None, **overrides) -> "Settings":
+    def for_stars(cls, stars: float, bpm: Optional[float] = None, sv_from_bpm: bool = False,
+                  **overrides) -> "Settings":
         """Settings for a star target. With bpm, density comes from a fit on
         the ranked maps (objects per beat = 1.669 + 0.256*stars - 0.0086*bpm,
-        R^2 0.80): faster songs get fewer notes per beat."""
+        R^2 0.80): faster songs get fewer notes per beat.
+
+        sv_from_bpm (v1.2.1): the slider multiplier gives the slider speed
+        ranked maps use at this BPM and star rating (px/s = 20.2 + 1.066*bpm
+        + 57.5*stars, 914 maps of 3-5.5 stars, R^2 0.49): fast songs get
+        slower sliders per beat, slow songs faster ones. Without it the
+        multiplier depends on stars only (v1), which made 224 BPM sliders
+        612 px/s, faster than almost any ranked map."""
         xs = [r[0] for r in _TABLE]
         col = lambda i: float(np.interp(stars, xs, [r[i] for r in _TABLE]))  # noqa: E731
         s = cls(stars=stars, density=col(1), cs=round(col(2), 1), ar=round(col(3), 1),
@@ -91,7 +99,14 @@ class Settings:
                 spacing=col(7), slider_share=col(8))
         if bpm:
             s.density = float(np.clip(1.669 + 0.256 * stars - 0.0086 * bpm, 0.6, 2.0))
+        if bpm and sv_from_bpm:
+            s.slider_multiplier = slider_multiplier_for(bpm, stars)
         return replace(s, **overrides)
+
+
+def slider_multiplier_for(bpm: float, stars: float) -> float:
+    px_per_s = 20.2 + 1.066 * bpm + 57.5 * stars
+    return round(float(np.clip(px_per_s * 60 / (100 * bpm), 0.8, 2.6)), 2)
 
 
 @dataclass
@@ -107,7 +122,7 @@ class Note:
     curve: list = field(default_factory=list)
     curve_type: str = "L"
     end_pos: tuple[float, float] = (0.0, 0.0)
-    nc_prob: Optional[float] = None   # v2: the model's new-combo probability
+    nc_prob: Optional[float] = None   # v1.2: the model's new-combo probability
 
 
 # --------------------------------------------------------------------------
@@ -234,7 +249,7 @@ def add_repeats(notes: list[Note], st: Settings, rng: np.random.Generator) -> No
 
 
 # --------------------------------------------------------------------------
-# v2: rhythm and sliders from the model
+# v1.2: rhythm and sliders from the model
 # --------------------------------------------------------------------------
 
 MAX_COMBO = 16
@@ -243,16 +258,25 @@ MAX_COMBO = 16
 # would say 0.5. It matches human density: 0.96x on the validation songs,
 # 0.99x on the test songs (p > 0.5 gives 1.5x).
 DENSITY_THRESHOLD = 0.8
+# The model is shy of 1/4 notes: at 0.8 it places 0.61x the human's 1/4
+# notes (validation songs). 0.65 on 1/4 ticks gives about 1.0x with the same
+# F1 (0.737 vs 0.736).
+QUARTER_THRESHOLD = 0.65
+MAX_SLIDE_BEATS = 1.0   # ranked 3.5-5.5 star maps: 1-3% of slides are longer
 
 
 def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
     """Notes on the 1/4 grid (every third 1/12 tick): the `count` most likely
-    ticks, or those above DENSITY_THRESHOLD. 1/3 and 1/6 ticks are skipped (the model
+    ticks, or those above their threshold (DENSITY_THRESHOLD, or
+    QUARTER_THRESHOLD on 1/4 ticks); with a count, ticks are ranked by
+    probability over threshold. 1/3 and 1/6 ticks are skipped (the model
     picks them for under 2% of human triplets: step 9)."""
     from .rhythm_eval import pick_starts
 
     p4 = probs.start[::3]
-    ticks = pick_starts(p4, threshold=None if count else DENSITY_THRESHOLD, count=count, min_gap=1)
+    thr = np.where(np.arange(len(p4)) % 2 == 1, QUARTER_THRESHOLD, DENSITY_THRESHOLD)
+    score = p4 / thr      # >= 1: a note; ranked by score when a count is set
+    ticks = pick_starts(score, threshold=None if count else 1.0, count=count, min_gap=1)
     return [Note(tick=int(q), time=float(probs.time_ms[3 * q]), strength=float(2 * p4[q]),
                  nc_prob=float(probs.new_combo[3 * q])) for q in ticks]
 
@@ -263,7 +287,8 @@ def model_sliders(notes: list[Note], probs, st: Settings,
     most likely end tick within 2 beats; if that end is not at least 1/4 beat
     before the next note, the slider doesn't fit this rhythm and the note
     stays a circle (forcing it shorter made a third of the notes 1/4-beat
-    sliders)."""
+    sliders). Sliders longer than MAX_SLIDE_BEATS become a repeat slider of
+    half the length (ranked maps almost never slide over a beat at once)."""
     end4, kind4 = probs.end[::3], probs.kind[::3]
     for i, a in enumerate(notes):
         q = a.tick
@@ -273,8 +298,12 @@ def model_sliders(notes: list[Note], probs, st: Settings,
         e = q + 1 + int(np.argmax(end4[q + 1:last + 1]))
         if i + 1 < len(notes) and e > notes[i + 1].tick - 1:
             continue
-        a.slider_beats = (e - q) / 4
-    add_repeats(notes, st, rng)
+        n = e - q                              # quarter beats
+        if n > 4 * MAX_SLIDE_BEATS:
+            n -= n % 2                         # even, so half stays on the grid
+            a.slides, a.slider_beats = 2, n / 8
+        else:
+            a.slider_beats = n / 4
     return notes
 
 
@@ -286,7 +315,7 @@ def assign_combos_and_hitsounds(notes: list[Note]) -> None:
         long_gap = i > 0 and n.tick - notes[i - 1].tick > 16
         if n.nc_prob is None:   # v1: a new combo every bar
             n.new_combo = i == 0 or this_bar != bar or long_gap
-        else:                   # v2: where the model puts them
+        else:                   # v1.2: where the model puts them
             n.new_combo = i == 0 or long_gap or n.nc_prob > 0.5 or combo >= MAX_COMBO
         combo = 1 if n.new_combo else combo + 1
         bar = this_bar
@@ -515,11 +544,14 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
     spacing limits can't reach the target, the density) until rosu-pp gives
     the target star rating within 0.1.
 
-    probs (rhythm_infer.TickProbs, v2): rhythm, sliders and combos from the
+    probs (rhythm_infer.TickProbs, v1.2): rhythm, sliders and combos from the
     model; density then scales the model's own note count (p > 0.8)."""
     radius = 54.4 - 4.48 * st.cs
     min_scale = max(0.5, 1.8 * radius / st.spacing)   # 1/2-beat notes never overlap
-    max_scale = 2.2
+    # v1.2: spacing may grow only 35% past the ranked median before notes are
+    # added, so a sparse rhythm isn't made hard by huge jumps (play-test:
+    # One Last Kiss at 112 BPM reached 4.5 stars with x1.9 spacing, "boring")
+    max_scale = 1.35 if probs is not None else 2.2
 
     base_count = len(model_rhythm(probs)) if probs is not None else 0
 

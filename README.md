@@ -17,7 +17,7 @@ Generate osu!standard beatmaps from audio.
 
 Maps go to `data/raw/<set_id>.osz`, with a list in `data/raw/manifest.csv`. `--years` spreads the sets over those years and their months; each set is stripped to its `.osu` files and audio (`--keep-all` keeps videos and images). Songs in the frozen test set, `data/test_sets.tsv` (the 43 songs used in step 6), are never downloaded again, including re-uploads of the same song.
 
-`python scripts/snap_stats.py` rebuilds `data/processed/difficulties.csv`, which marks each difficulty's `split` (train/test), `selected` (the test difficulties evaluated in step 6) and `trainable` (train split, 2–7★, any BPM: v2 training data). `--on train` summarises the training maps.
+`python scripts/snap_stats.py` rebuilds `data/processed/difficulties.csv`, which marks each difficulty's `split` (train/test), `selected` (the test difficulties evaluated in step 6) and `trainable` (train split, 2–7★, any BPM: v1.2 training data). `--on train` summarises the training maps.
 
 ## Check the parser
 
@@ -46,7 +46,7 @@ The `--dump` files are re-written by our parser. Copy one into the matching song
 
 Writes `outputs/generated/<name>.osz` (double-click to import) plus the `.osu`. Try `--seed N` for a different layout. If the notes sit on the off-beat, rerun with `--offset-shift 0.5`; `--bpm` / `--offset` set timing by hand (also when the detected BPM is double or half the song's).
 
-How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the onset envelope. **v2** (default, needs a trained model in `models/rhythm/main/`): the vocals are separated with Demucs (~20 s), the rhythm model scores every 1/12 beat, and the notes are its most likely 1/4-grid ticks; sliders and new combos come from the model too. **v1** (`--rhythm rules`): notes picked on a 1/4 grid by onset strength, sliders where the sound is sustained. Both then place notes by a random walk with spacing scaled to the time gap and search spacing/density until rosu-pp gives the target stars. Targets per star rating come from the ranked dataset.
+How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the onset envelope. **v1.2** (default, needs a trained model in `models/rhythm/main/`): the vocals are separated with Demucs (~20 s), the rhythm model scores every 1/12 beat, and the notes are its most likely 1/4-grid ticks; sliders and new combos come from the model too. **v1** (`--rhythm rules`): notes picked on a 1/4 grid by onset strength, sliders where the sound is sustained. Both then place notes by a random walk with spacing scaled to the time gap and search spacing/density until rosu-pp gives the target stars. Targets per star rating come from the ranked dataset.
 
     python scripts/eval_timing.py     # BPM/offset vs the ranked maps (writes data/processed/timing_eval.csv)
 
@@ -57,9 +57,9 @@ How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the o
 
 For each selected human difficulty, generates a v1 map at the same star rating (with detected and with the human map's timing) and compares: rhythm F1 at ±20/50 ms, star error, map shape and playability. Reference points: random beat/half-beat notes (F1 0.52), a note on every beat (0.61), on every half beat (0.65), another human mapper of the same song (0.75). v1 scores 0.59; a learned rhythm model should beat 0.65 and close in on 0.75.
 
-    python scripts/eval_v1.py --rhythm model     # the same for v2 (step 10): F1 0.71 with detected timing
+    python scripts/eval_v1.py --rhythm model     # the same for v1.2 (step 10): F1 0.71 with detected timing, v1 0.59
 
-## Training data (v2 step 8)
+## Training data (step 8)
 
     python scripts/separate_vocals.py         # Demucs vocals for every song, ~15 s each on the M4 GPU (~2.5 h)
     python scripts/build_dataset.py --follow  # labels, then features as vocals appear
@@ -75,7 +75,7 @@ Both scripts resume where they stopped. Output in `data/processed/`:
 
 `osu_mapper.dataset.RhythmDataset(split)` serves 32-beat windows (384 ticks) for PyTorch; `tick_audio()` expands each tick's −50 to +110 ms audio window on the GPU.
 
-## Rhythm model (v2 step 9)
+## Rhythm model (step 9)
 
     python scripts/train_rhythm.py --name main                    # ~1.5 h on an M-series GPU
     python scripts/train_rhythm.py --name no_vocals --no-vocals   # ablation
@@ -83,9 +83,9 @@ Both scripts resume where they stopped. Output in `data/processed/`:
 
 A 1.8 M-parameter model (convolution over the audio frames, transformer across 32 beats, conditioned on stars, BPM and difficulty settings) predicts for every 1/12-beat tick whether a mapper places a note there, and whether it is a circle or slider. On the frozen test songs it scores rhythm F1 0.74 (v1 0.59, another human mapper 0.75). Adding the separated vocal track made no measurable difference. Models are saved in `models/rhythm/<name>/` (not committed).
 
-## Next: v2
+## Next
 
-See [docs/ROADMAP_v2.md](docs/ROADMAP_v2.md): bigger dataset, learned rhythm model, learned placement model.
+See [docs/ROADMAP.md](docs/ROADMAP.md): bigger dataset, learned rhythm model, learned placement model.
 
 Every version also maps one fixed song with the same settings, to compare by playing: see [docs/BASELINE.md](docs/BASELINE.md).
 
@@ -96,13 +96,13 @@ Every version also maps one fixed song with the same settings, to compare by pla
     src/osu_mapper/snaps.py     beat-grid snap of every object (step 4)
     src/osu_mapper/audio.py     audio loading, BPM + offset detection
     src/osu_mapper/generate.py  v1 rule-based generator
-    src/osu_mapper/songs.py     the v2 songs (one per audio file) and their file paths
-    src/osu_mapper/features.py  v2 audio features, 1/12-beat ticks and labels
+    src/osu_mapper/songs.py     the v1.2 songs (one per audio file) and their file paths
+    src/osu_mapper/features.py  v1.2 audio features, 1/12-beat ticks and labels
     src/osu_mapper/dataset.py   PyTorch dataset of 32-beat windows
     src/osu_mapper/progress.py  progress files for long jobs (scripts/watch.py shows them)
-    src/osu_mapper/rhythm_model.py  v2 rhythm model and loss
+    src/osu_mapper/rhythm_model.py  v1.2 rhythm model and loss
     src/osu_mapper/rhythm_eval.py   whole-map prediction, note picking, scoring
-    src/osu_mapper/rhythm_infer.py  run the rhythm model on any song (v2 generator)
+    src/osu_mapper/rhythm_infer.py  run the rhythm model on any song (v1.2 generator)
     src/osu_mapper/vocals.py    Demucs vocal separation
     scripts/                    download, round-trip, snap stats, timing eval, generate (v1/v2),
                                 separate_vocals, build_dataset, watch (live progress),

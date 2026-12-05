@@ -7,7 +7,7 @@ Columns in difficulties.csv that later steps rely on:
     split      test (song in data/test_sets.tsv) or train
     selected   test split, 3-5.5 stars, single BPM: the frozen evaluation set
                (eval_timing.py, eval_v1.py)
-    trainable  train split, 2-7 stars, any BPM: v2 training data (beat
+    trainable  train split, 2-7 stars, any BPM: v1.2 training data (beat
                positions are measured per timing section, so BPM changes
                are fine for training; the generator stays single-BPM)
 

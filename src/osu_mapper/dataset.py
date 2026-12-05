@@ -1,4 +1,4 @@
-"""PyTorch dataset for the v2 rhythm model (roadmap steps 8-9).
+"""PyTorch dataset for the v1.2 rhythm model (roadmap steps 8-9).
 
 Each item is a window of 32 beats (384 ticks at 1/12 beat) of one difficulty:
 

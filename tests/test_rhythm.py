@@ -87,8 +87,9 @@ def test_pick_starts():
 
 from types import SimpleNamespace
 
-from osu_mapper.generate import (DENSITY_THRESHOLD, MAX_COMBO, Settings, assign_combos_and_hitsounds,
-                                 model_rhythm, model_sliders)
+from osu_mapper.generate import (DENSITY_THRESHOLD, MAX_COMBO, QUARTER_THRESHOLD, Settings,
+                                 assign_combos_and_hitsounds, model_rhythm, model_sliders,
+                                 slider_multiplier_for)
 from osu_mapper.rhythm_infer import tick_map
 
 
@@ -144,3 +145,33 @@ def test_tick_map_lines_up_with_v1_grid():
     assert m["time_ms"][0] == 30.0 and m["sub"][0] == 0
     assert np.allclose(np.diff(m["time_ms"]), 500 / 12)
     assert len(m["time_ms"]) % 3 == 0 and m["time_ms"][-3] < 9500
+
+
+# --- v1.2.1: play-test fixes -----------------------------------------------
+
+def test_quarter_ticks_have_a_lower_threshold():
+    pr = fake_probs()
+    pr.start[3 * 5] = 0.7        # a 1/4 tick (quarter index 5) above QUARTER_THRESHOLD
+    pr.start[3 * 6] = 0.7        # a 1/2 tick at the same p: under DENSITY_THRESHOLD
+    assert QUARTER_THRESHOLD < 0.7 < DENSITY_THRESHOLD
+    ticks = [n.tick for n in model_rhythm(pr)]
+    assert 5 in ticks and 6 not in ticks
+
+
+def test_long_slides_become_repeats():
+    pr = fake_probs()
+    pr.start[48 + 12] = 0.05     # no note on beat 5: the slider from beat 4 has room
+    pr.end[48 + 18] = 0.95       # ... and wants 1.5 beats (6 quarter ticks)
+    notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
+    s = next(n for n in notes if n.tick == 16)
+    assert s.slides == 2 and s.slider_beats == 0.75
+    assert all(n.slider_beats <= 1.0 for n in notes)
+
+
+def test_slider_speed_follows_bpm():
+    fast, slow = slider_multiplier_for(224, 4.5), slider_multiplier_for(112, 4.5)
+    assert 1.3 < fast < 1.5 and 2.0 < slow < 2.3            # ranked medians: 1.40 / 2.08
+    px = lambda sm, bpm: sm * 100 * bpm / 60  # noqa: E731
+    assert px(fast, 224) > px(slow, 112)                    # faster songs still slide faster
+    assert Settings.for_stars(4.5, bpm=224).slider_multiplier != fast   # v1 unchanged
+    assert Settings.for_stars(4.5, bpm=224, sv_from_bpm=True).slider_multiplier == fast

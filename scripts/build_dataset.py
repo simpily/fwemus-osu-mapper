@@ -1,4 +1,4 @@
-"""Build the v2 training data (roadmap step 8).
+"""Build the v1.2 training data (roadmap step 8).
 
     python scripts/build_dataset.py            # labels, then audio features for every
                                                # song whose vocals are separated

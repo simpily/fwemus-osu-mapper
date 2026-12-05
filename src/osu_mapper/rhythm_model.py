@@ -1,4 +1,4 @@
-"""v2 rhythm model (roadmap step 9): for every 1/12-beat tick, the chance a
+"""v1.2 rhythm model (roadmap step 9): for every 1/12-beat tick, the chance a
 mapper puts an object there, given the music and the target difficulty.
 
     frames (163 ch, ~10 ms) --conv--> frame embeddings (64 ch)

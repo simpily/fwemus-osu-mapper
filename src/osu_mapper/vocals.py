@@ -1,5 +1,5 @@
 """Vocal separation with Demucs (htdemucs), shared by the step 8 dataset
-script and the v2 generator."""
+script and the v1.2 generator."""
 
 from __future__ import annotations
 

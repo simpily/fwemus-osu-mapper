@@ -1,10 +1,12 @@
-# v2 roadmap: learned rhythm and placement
+# Roadmap after v1: learned rhythm and placement
 
-v2 replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 = play-test fixes. (This plan was first called "v2".)
+
+v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
 ## Where v1 stands (step 6)
 
-| | v1 | Target for v2 |
+| | v1 | Target for v1.x |
 |---|---|---|
 | Rhythm F1 vs the human map (±20 ms) | 0.59 | **> 0.65** (a note on every 1/2 beat), aiming for **0.70+** (two human mappers agree at 0.75) |
 | Star rating within 0.15 of target | 100% | stay at 100% |
@@ -16,7 +18,7 @@ Onset strength predicts where humans put notes with AUC 0.85 (0.5 = chance), so 
 
 ## Ground rules
 
-- **Fixed test set.** The 43 songs evaluated in step 6 are frozen as the test set. No model trains or tunes on them. Every v2 number is reported on them next to the v1 numbers, with `scripts/eval_v1.py`-style evaluation, so results stay comparable.
+- **Fixed test set.** The 43 songs evaluated in step 6 are frozen as the test set. No model trains or tunes on them. Every v1.x number is reported on them next to the v1 numbers, with `scripts/eval_v1.py`-style evaluation, so results stay comparable.
 - **Split by song, not by difficulty.** Difficulties of the same song are near-duplicates in rhythm; mixing them across train and validation would inflate the scores.
 - **Oracle timing for rhythm work.** Rhythm models are judged with the human map's own timing first, so timing errors don't hide rhythm progress. Detected timing is measured separately.
 - **Small models, local training.** Everything trains on the M4 (MPS) in minutes to a few hours. If a model needs more, that's a sign the input or labels are wrong first.
@@ -31,7 +33,7 @@ The 50 sets so far give 94 training-eligible difficulties; models need roughly 1
 
 - Download **500 more sets** in batches of 100 (about 1 hour and 1 GB each), skipping the 43 test songs. Stop at any batch to check disk use (about 20 GB free now).
 - Strip videos and storyboard images after download (10 of the first 50 sets had a video). Keep only the audio and the .osu files.
-- **Widen what counts as training data**: all osu!standard difficulties from 2 to 7 stars, not just 3-5.5, since the models are conditioned on the star rating. **Multi-BPM maps count too** (decided after batch 1): beat positions are measured per timing section, and the 105 multi-BPM training maps in batch 1 snap with 0.000% off-grid objects. That gives 3.5 training difficulties per set (2.6 if single-BPM only), against 1.9 under the step 6 rules. The *generator* stays single-BPM in v2.
+- **Widen what counts as training data**: all osu!standard difficulties from 2 to 7 stars, not just 3-5.5, since the models are conditioned on the star rating. **Multi-BPM maps count too** (decided after batch 1): beat positions are measured per timing section, and the 105 multi-BPM training maps in batch 1 snap with 0.000% off-grid objects. That gives 3.5 training difficulties per set (2.6 if single-BPM only), against 1.9 under the step 6 rules. The *generator* stays single-BPM in v1.x.
 - Spread the sets over ranked years (2015-2026) so the data isn't only this year's style; add a `--year` option to the downloader.
 - Re-run `roundtrip_check.py` and `snap_stats.py` on the new data.
 
@@ -97,9 +99,9 @@ Predict, for every 1/12 tick, whether a mapper puts an object there, given the m
 
 **Done when:** the full evaluation beats v1 on rhythm F1 with detected timing, with zero playability errors, and you've played the samples.
 
-**Progress (2026-12-05): done, waiting on play-testing.** `scripts/generate.py` (v2 by default, `--rhythm rules` for v1) runs Demucs, the rhythm model and the v1 placement and star calibration. Notes are the model's most likely 1/4-grid ticks above p 0.8 (human density, step 9), scaled by the star search; sliders where the model says slider and its most likely end fits before the next note (otherwise a circle: forcing a shorter end made a third of the notes 1/4-beat sliders); new combos from the model, at most 16 per combo. Full evaluation (`scripts/eval_v1.py --rhythm model`, 94 difficulties, detected timing):
+**Progress (2026-12-05): done, waiting on play-testing.** `scripts/generate.py` (v1.2 by default, `--rhythm rules` for v1) runs Demucs, the rhythm model and the v1 placement and star calibration. Notes are the model's most likely 1/4-grid ticks above p 0.8 (human density, step 9), scaled by the star search; sliders where the model says slider and its most likely end fits before the next note (otherwise a circle: forcing a shorter end made a third of the notes 1/4-beat sliders); new combos from the model, at most 16 per combo. Full evaluation (`scripts/eval_v1.py --rhythm model`, 94 difficulties, detected timing):
 
-| | v1 | v2 | human |
+| | v1 | v1.2 | human |
 |---|---|---|---|
 | Rhythm F1 ±20 ms, detected timing | 0.59 | **0.71** | 0.75 (other mapper) |
 | Rhythm F1, oracle timing | 0.59 | 0.72 | |
@@ -112,7 +114,9 @@ Predict, for every 1/12 tick, whether a mapper puts an object there, given the m
 
 - Too few sliders and 1/4 notes: the slider rule turns sliders that don't fit into circles, and at human density the model keeps mostly 1/1 and 1/2 notes. Fixes for later: let the slider head pick among ends that fit, and give 1/4 ticks their own threshold.
 - Letting the model choose the BPM octave did not work: its confidence picked the right one on only 2-28 of 43 test songs, against 36 for the detected BPM as it is. Double or half BPM stays a timing problem (`--bpm`).
-- Baseline: One Last Kiss maps in `outputs/baseline/v2/` (docs/BASELINE.md).
+- Baseline: One Last Kiss maps in `outputs/baseline/v1.2/` (docs/BASELINE.md).
+
+**v1.2.1 (2026-12-05): play-test fixes.** The One Last Kiss play-test found the 224 BPM map's long sliders awkward (612 px/s, faster than almost any ranked map) and the 112 BPM map boring (sparse rhythm made hard with x1.9 spacing). Changes: slider multiplier from BPM and stars (ranked fit: px/s = 20.2 + 1.066·BPM + 57.5·stars), slides over 1 beat become repeat sliders (ranked 3.5-5.5★ maps: 1-3% of slides are longer), a lower threshold for 1/4 ticks (0.65; 1/4 count 0.61x → about 1.0x of human on validation songs, same F1), and the star search may widen spacing only to x1.35 before adding notes. Full evaluation: F1 0.71 (unchanged), better than v1 on 94 of 94, stars all within 0.15; 1/4 share 0.02 → 0.06 (human 0.08), half-beat spacing 117 → 105 px (human 111). Sliders are still too few (0.27 vs 0.49).
 
 ### Step 11: Placement model
 
@@ -121,13 +125,13 @@ Predict where each object goes, given the rhythm and the previous objects.
 - **Training data:** for each object, the movement from the previous object's end: distance and turn angle, plus context (time gap in beats, previous 4 movements, slider or circle, new combo, star rating, spacing so far).
 - **Model:** a small autoregressive network (a GRU or small transformer over the object sequence) that outputs a distribution over distance and turn angle (binned, so sampling is easy).
 - **Sampling with hard constraints:** the v1 rules stay as a filter (inside the playfield, no accidental stacks, slider path fits), resampling when a sample breaks them.
-- **Measures:** distance-per-gap distribution vs human (per star band), turn-angle distribution, how consistent spacing is for equal rhythms (a v2 design goal), playability checks, star error.
+- **Measures:** distance-per-gap distribution vs human (per star band), turn-angle distribution, how consistent spacing is for equal rhythms (a v1.x design goal), playability checks, star error.
 
 **Done when:** spacing and angle distributions are close to human per star band (half-beat spacing within 10%), zero playability errors, and the samples feel better than v1 to play.
 
 ### Step 12: Slider shapes and combos (small)
 
-- Slider shapes stay rule-based in v2 (straight and gentle arcs), but the slider's direction and bend come from the placement model's turn.
+- Slider shapes stay rule-based in v1.x (straight and gentle arcs), but the slider's direction and bend come from the placement model's turn.
 - New combo from the rhythm model's new-combo output instead of "every bar".
 
 **Done when:** new-combo share and combo length per star band are close to human.
@@ -138,7 +142,7 @@ v1 puts the grid half a beat out on about 1 song in 9. Every ranked map is a lab
 
 **Done when:** on the test songs, on-beat rate goes from 76% (38/43 songs) to 90%+.
 
-## Out of scope for v2
+## Out of scope for v1.x
 
 - Generating maps for variable-BPM songs (v3 or later; multi-BPM maps are still used as training data)
 - Learned slider control points (v3)

@@ -25,13 +25,13 @@ No human map is available for this song, so there is no rhythm F1; it is judged 
 
 Play-test (2026-12-05): the timing feels odd. The notes follow whatever sound is loudest (mostly the beat and synths), not the vocal line a player expects to click to.
 
-## v2 (rhythm model, step 10)
+## v1.2 (rhythm model, step 10)
 
     python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0
 
-The detected timing is still 224 BPM (double the song's ~112). As the baseline rule says, the official v2 map uses it; a second map with the true tempo is made for comparison (`--bpm 112 --offset 68 --diff-name "fwemu's Insane (112 BPM)"`).
+The detected timing is still 224 BPM (double the song's ~112). As the baseline rule says, the official v1.2 map uses it; a second map with the true tempo is made for comparison (`--bpm 112 --offset 68 --diff-name "fwemu's Insane (112 BPM)"`).
 
-| | v1 | v2 (224 BPM, detected) | v2 (112 BPM) |
+| | v1 | v1.2 (224 BPM, detected) | v1.2 (112 BPM) |
 |---|---|---|---|
 | Objects | 747 | 525 | 533 |
 | Sliders | 44% | 50% | 23% |
@@ -40,4 +40,24 @@ The detected timing is still 224 BPM (double the song's ~112). As the baseline r
 | Half-beat spacing | 75 px | 131 px | 210 px |
 | Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 
-v2 places about 30% fewer notes than v1 and spreads them further apart to reach the same stars. Play-test: pending.
+v1.2 places about 30% fewer notes than v1 and spreads them further apart to reach the same stars. Play-test (2026-12-05): the 112 BPM map's timing feels more normal, but it is too boring to play. The official 224 BPM map is more fun, but some fast long sliders feel awkward.
+
+The 112 BPM comparison map was deleted after the play-test.
+
+## v1.2.1 (play-test fixes)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.2.1)"
+
+Map: `outputs/baseline/v1.2.1/` (difficulty "fwemu's Insane (v1.2.1)", so it sits next to the v1.2 map in osu!). Same detected timing, 224 BPM.
+
+| | v1.2 | v1.2.1 |
+|---|---|---|
+| Objects | 525 | 515 |
+| Sliders | 50% | 51% |
+| Slider speed | 612 px/s (SM 1.64) | 519 px/s (SM 1.39) |
+| Longest slide | 2 beats | 1 beat (longer ones are repeat sliders) |
+| Stars (target 4.5) | 4.49 | 4.46 |
+| Half-beat spacing | 131 px | 143 px |
+| Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Play-test: pending.

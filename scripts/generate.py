@@ -5,7 +5,7 @@
     python scripts/generate.py --from-osz data/raw/2615007.osz    # dataset song
     python scripts/generate.py song.mp3 --rhythm rules            # v1 (no model)
 
---rhythm model (v2, the default) takes the notes, sliders and new combos
+--rhythm model (v1.2, the default) takes the notes, sliders and new combos
 from the trained rhythm model (models/rhythm/<--model>/best.pt; the first
 run separates the vocals with Demucs, ~20 s). --rhythm rules is the v1
 generator (scripts/generate_v1.py does the same).
@@ -32,7 +32,7 @@ from osu_mapper.audio import TimingEstimate, estimate_timing, load
 from osu_mapper.generate import CREATOR, MAPPER_NAME, Settings, difficulty_name, generate
 from osu_mapper.osz import extract_audio, write_osz
 
-VERSION = {"model": "v2", "rules": "v1"}
+VERSION = {"model": "v1.2.1", "rules": "v1"}
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,7 +47,7 @@ def main() -> int:
     ap.add_argument("--from-osz", type=Path, help="use the audio and names from a beatmapset")
     ap.add_argument("--title"); ap.add_argument("--artist")
     ap.add_argument("--rhythm", choices=("model", "rules"), default="model",
-                    help="model = v2 rhythm model (default), rules = v1")
+                    help="model = v1.2 rhythm model (default), rules = v1")
     ap.add_argument("--model", default="main", help="rhythm model name (models/rhythm/<name>)")
     ap.add_argument("--stars", type=float, default=4.5, help="target star rating (3-5.5 tuned)")
     ap.add_argument("--seed", type=int, default=0)
@@ -93,7 +93,8 @@ def main() -> int:
 
     overrides = {k: v for k, v in (("density", args.density),
                                    ("quarter_share", args.quarter_share)) if v is not None}
-    st = Settings.for_stars(args.stars, bpm=timing.bpm, seed=args.seed, **overrides)
+    st = Settings.for_stars(args.stars, bpm=timing.bpm, seed=args.seed,
+                            sv_from_bpm=args.rhythm == "model", **overrides)
     probs = None
     if args.rhythm == "model":
         from osu_mapper.rhythm_infer import load_rhythm_model, predict_song, song_features

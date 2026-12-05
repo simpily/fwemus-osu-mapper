@@ -1,4 +1,4 @@
-"""Step 6 (v1) and step 10 (v2): measure the generator against the ranked dataset.
+"""Step 6 (v1) and step 10 (v1.2): measure the generator against the ranked dataset.
 
 For every selected human difficulty (osu!standard, 3-5.5 stars, single BPM)
 generate a map for the same song at the same star rating, twice:
@@ -12,11 +12,11 @@ compared with the other human difficulty of the same set closest in stars
 Usage:
     python scripts/eval_v1.py                 # all 94 (~15-20 min)
     python scripts/eval_v1.py --limit 5
-    python scripts/eval_v1.py --rhythm model  # v2: the rhythm model (step 10)
+    python scripts/eval_v1.py --rhythm model  # v1.2: the rhythm model (step 10)
 
-Output: data/processed/eval_<v1|v2>.csv (one row per human difficulty) and a
-summary in the terminal (also saved to outputs/eval_<v1|v2>_summary.txt; the
-v2 one also shows v1's numbers on the same difficulties).
+Output: data/processed/eval_<v1|v1.2>.csv (one row per human difficulty) and a
+summary in the terminal (also saved to outputs/eval_<v1|v1.2>_summary.txt; the
+v1.2 one also shows v1's numbers on the same difficulties).
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def main() -> int:
     ap.add_argument("--model", default="main", help="rhythm model name")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
-    ver = "v2" if args.rhythm == "model" else "v1"
+    ver = "v1.2" if args.rhythm == "model" else "v1"
     args.out = args.out or ROOT / "data" / "processed" / f"eval_{ver}.csv"
     model = song_key = None
     if args.rhythm == "model":
@@ -111,7 +111,7 @@ def main() -> int:
                    "bpm_ok": bpm_ok, "offset_err_ms": round(err, 1)}
             h_times = [o.time for o in human.hit_objects]
             for name, timing in (("det", est), ("orc", orc)):
-                st = Settings.for_stars(stars, bpm=timing.bpm)
+                st = Settings.for_stars(stars, bpm=timing.bpm, sv_from_bpm=model is not None)
                 probs = predict_song(model, feats, timing, audio.duration_ms, st) if model else None
                 with redirect_stdout(io.StringIO()):
                     res = generate(audio, timing, st, audio_filename="audio", title="",
@@ -147,7 +147,7 @@ def main() -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.out, index=False)
     ref = ROOT / "data" / "processed" / "eval_v1.csv"
-    summary = summarize(df, ver, pd.read_csv(ref) if ver == "v2" and ref.exists() else None)
+    summary = summarize(df, ver, pd.read_csv(ref) if ver == "v1.2" and ref.exists() else None)
     print(summary)
     out_txt = ROOT / "outputs" / f"eval_{ver}_summary.txt"
     out_txt.parent.mkdir(parents=True, exist_ok=True)
