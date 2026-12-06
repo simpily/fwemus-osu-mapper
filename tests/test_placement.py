@@ -226,3 +226,48 @@ def test_stream_stack_cap_follows_stars():
     caps = [stream_stack_max(s) for s in (2.0, 4.0, 4.75, 6.0, 7.2, 9.0)]
     assert caps[0] == caps[1] == 1.0 and caps[-1] == 0.18
     assert all(a >= b for a, b in zip(caps, caps[1:]))
+
+
+# v1.4.4 -------------------------------------------------------------------
+
+def test_in_stream_move_includes_sliders():
+    from osu_mapper.placement_infer import in_stream_move
+    gaps = [99, 1, 0.25, 0.25, 1, 0.25]
+    kinds = [1, 1, 2, 1, 1, 1]
+    objs = [Obj(time=k, kind=kd, gap=g, gap_start=g, gap_next=1, first=k == 0)
+            for k, (g, kd) in enumerate(zip(gaps, kinds))]
+    assert [in_stream_move(objs, i) for i in range(len(objs))] == [False, False, False, True, False, False]
+
+
+def test_stream_pull_patterns():
+    from osu_mapper.placement import CIRCLE, SLIDER
+    from osu_mapper.placement_infer import STREAM_PULL_BY_KINDS
+    assert STREAM_PULL_BY_KINDS[(CIRCLE, CIRCLE, CIRCLE)] == 1.0
+    assert (CIRCLE, SLIDER, CIRCLE) not in STREAM_PULL_BY_KINDS      # kicksliders stay uneven
+    assert (SLIDER, CIRCLE, CIRCLE) not in STREAM_PULL_BY_KINDS
+
+
+def test_max_scale_by_stars():
+    from osu_mapper.generate import MAX_SCALE_BY_STARS
+    f = lambda s: float(np.interp(s, *zip(*MAX_SCALE_BY_STARS)))
+    assert f(3.0) == 1.35 and f(4.5) == 1.1 and f(6.0) == 1.35
+
+
+def test_rollout_targets_are_human_and_p0_is_human_walk():
+    from osu_mapper.placement_model import PlacementConfig
+    from osu_mapper.placement_rollout import encode_rollout
+    objs = [Obj(time=0, kind=1, gap=99, gap_start=99, gap_next=1, first=True, x=100, y=100),
+            Obj(time=500, kind=1, gap=1, gap_start=1, gap_next=1, x=200, y=100),
+            Obj(time=1000, kind=1, gap=1, gap_start=1, gap_next=1, x=200, y=200),
+            Obj(time=1500, kind=1, gap=1, gap_start=1, gap_next=99, x=300, y=250)]
+    for o in objs:
+        o.ex, o.ey = o.x, o.y
+    cond = np.array([4.5, 4.0, 180.0, 1.6])
+    X0, Y0 = encode_map(objs, cond)
+    torch.manual_seed(0)
+    m = PlacementModel(PlacementConfig(film=True, turn_on_dist=True, bend=True)).eval()
+    X, Y = encode_rollout(objs, cond, m, np.random.default_rng(0), p_model=0.0)
+    assert (Y == Y0).all() and np.allclose(X, X0, atol=1e-5)
+    X, Y = encode_rollout(objs, cond, m, np.random.default_rng(0), p_model=1.0)
+    assert (Y == Y0).all() and not np.allclose(X, X0)
+    assert (X[:, 21] >= 0).all() and (X[:, 21] <= 1).all()           # stays in the playfield

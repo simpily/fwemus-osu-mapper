@@ -170,3 +170,20 @@ New baseline song from v1.4.3: RADWIMPS "Zenzenzense (Movie Version)" 4.5★ (`o
 From then on Zenzenzense is made at 5.5★ with `--bpm 190` (the user's play-test: 142.4 sounds off-beat, 190 right): 388 objects, 5% on odd 1/4 ticks, 5.45★. Both 190 BPM maps have no notes from about 0:43 to 1:03, where the song's beat drifts off the fixed grid (docs/ROADMAP.md, v1.5).
 
     python scripts/generate.py "RADWIMPS - Zenzenzense (Movie Version).mp3" --artist RADWIMPS --title "Zenzenzense (Movie Version)" --stars 5.5 --seed 0 --bpm 190 --diff-name "fwemu's 5.5* (v1.4.3, 190 BPM)"
+
+## v1.4.4 (even streams, denser 4-5★ maps)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.4.4)"
+    python scripts/generate.py "RADWIMPS - Zenzenzense (Movie Version).mp3" --artist RADWIMPS --title "Zenzenzense (Movie Version)" --stars 5.5 --seed 0 --bpm 190 --diff-name "fwemu's 5.5* (v1.4.4, 190 BPM)"
+
+Maps: `outputs/baseline/v1.4.4/`.
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Objects (v1.4.3 → v1.4.4) | 503 → 515 | 343 → 343 | 1359 → 1155 | 388 → 388 |
+| Spacing scale | x1.34 → x1.10 | x0.83 | x0.80 → x0.90 | x0.91 → x0.97 |
+| Stream spacing (0 = even) | (no streams) | 0.19 → 0.01 | 0.26 → 0.03 | 1.09 → 0.01 |
+| 1-beat move (px) | 216 → 144 | 174 → 106 | 88 → 172 | 44 → 112 |
+| Turns over 120° | 0.29 → 0.26 | 0.23 → 0.24 | 0.27 → 0.33 | 0.22 → 0.33 |
+
+FREEDOM DiVE lost 15% of its notes again: even, unstacked streams cost more stars at x0.8 spacing, so the calibration cut notes (stacked stream moves 16% → 9%).

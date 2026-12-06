@@ -265,6 +265,7 @@ QUARTER_THRESHOLD = 0.65
 MAX_SLIDE_BEATS = 1.0   # ranked 3.5-5.5 star maps: 1-3% of slides are longer
 MAX_RUN_SHARE = 0.25    # v1.4.3: when notes are cut, runs of 3+ keep at most 25% of them
                         # (ranked 7* maps at 200-245 BPM: median 19%)
+MAX_SCALE_BY_STARS = ((3.5, 1.35), (4.0, 1.1), (5.0, 1.1), (5.5, 1.35))   # v1.4.4: see generate()
 SHORT_END_MIN = 0.2     # end probability a 1/4-beat slider needs when shortened to fit
 # Slider share per map: the 10th-90th percentile of ranked 3.5-5.5 star maps
 # (958 maps, median 0.46). The model's own share swings past both ends on
@@ -712,6 +713,11 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
     # added, so a sparse rhythm isn't made hard by huge jumps (play-test:
     # One Last Kiss at 112 BPM reached 4.5 stars with x1.9 spacing, "boring")
     max_scale = 1.35 if probs is not None else 2.2
+    # v1.4.4: at 4-5* the spacing may grow only 10%, so the calibration adds
+    # notes before it stretches jumps (test maps at 4-5*: 1.15 objects per
+    # beat, ranked 1.24; 1-beat moves 138 px, ranked 121; under 4* both match)
+    if probs is not None and placement is not None:
+        max_scale = float(np.interp(st.stars, *zip(*MAX_SCALE_BY_STARS)))
     # v1.4: the placement model picks its own distances; squeezing them
     # below x0.8 turned Freedom Dive 7.2* jumps into overlaps (x0.52), so
     # past that the density goes down instead

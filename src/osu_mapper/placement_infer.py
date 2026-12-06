@@ -51,10 +51,30 @@ BEND_TEMPERATURE = 1.0   # the model's own odds: 0.85 favoured straight lines
 WAVE_SHARE = 0.5      # of long (WAVE_MIN px+) low-bend sliders; v1.3's mix
 WAVE_MIN = 120
 MAX_BEND = 2.5
+# v1.4.4: inside streams (a move 1/4 beat after a 1/4-beat move) the
+# distance leans to the previous one much harder (val maps: consecutive
+# stream moves differ by a median 2% in ranked maps, 22% in v1.4.3, 2% now).
+# (A pull of the turn towards the previous turn, 3-10, and a lower turn
+# temperature in streams were tried: neither brought stream turns closer.)
+STREAM_PULL = 10.0
+# ranked maps keep quarter-beat chains even only for some patterns (kinds of
+# the objects i-2, i-1, i; median change between the two moves): circle
+# circle circle 2%, circle circle slider 2%, slider circle slider 3%, but
+# slider-end to circle moves vary (circle slider circle 26%, slider circle
+# circle 27%: kicksliders), and slider chains a little (9-17%). Multiplier
+# of STREAM_PULL per pattern; patterns not listed get none.
+STREAM_PULL_BY_KINDS = {(CIRCLE, CIRCLE, CIRCLE): 1.0, (CIRCLE, CIRCLE, SLIDER): 1.0,
+                        (SLIDER, CIRCLE, SLIDER): 1.0, (SLIDER, SLIDER, CIRCLE): 0.2,
+                        (CIRCLE, SLIDER, SLIDER): 0.2, (SLIDER, SLIDER, SLIDER): 0.2}
 # a move is redrawn if it lands within OVERLAP_R circle radii of a note
 # from the last OVERLAP_MS (not the one just before it)
 OVERLAP_MS = 2000
 OVERLAP_R = 1.6
+# v1.4.4: inside streams a note may land on the notes of the last half beat
+# (ranked circle streams turn back and forth: 10% of their turns are over
+# 150 degrees; the overlap rule turned those into in-between turns: 3% in
+# v1.4.3, 8% now)
+STREAM_OVERLAP_BEATS = 0.55
 _CENTRES = np.array([dist_from_bin(b, 0.5) for b in range(len(DIST_EDGES))])
 
 
@@ -127,12 +147,22 @@ def same_rhythm(objs: list[Obj], i: int) -> bool:
             and abs(objs[i].gap - objs[i - 1].gap) < 0.03)
 
 
-def _pull(logits: torch.Tensor, prev: float) -> torch.Tensor:
+def _pull(logits: torch.Tensor, prev: float, strength: Optional[float] = None) -> torch.Tensor:
     """Distance logits leaning towards `prev` px (see SAME_PULL)."""
     with np.errstate(divide="ignore"):
         k = np.exp(-0.5 * (np.log(np.maximum(_CENTRES, 1e-6) / prev) / SAME_WIDTH) ** 2)
     k[0] = 0.0
-    return logits + TEMPERATURE * torch.from_numpy(np.log1p(SAME_PULL * k)).to(logits.dtype)
+    s = SAME_PULL if strength is None else strength
+    return logits + TEMPERATURE * torch.from_numpy(np.log1p(s * k)).to(logits.dtype)
+
+
+def in_stream_move(objs: list[Obj], i: int) -> bool:
+    """Move i and the move before it both start 1/4 beat (or less) after
+    the previous object ends, circles or sliders: the middle of a stream,
+    or a quarter-beat chain through sliders (ranked maps keep those even
+    too: circle, circle, slider differ by 2%; v1.4.3 15%)."""
+    return (i > 1 and not objs[i].first and not objs[i - 1].first
+            and objs[i].gap <= 0.26 and objs[i - 1].gap <= 0.26)
 
 
 def slider_shape(length: float, bend: float, rng: np.random.Generator) -> tuple[str, float]:
@@ -167,6 +197,7 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
     state = None
     recent: list[tuple[float, float, float]] = []
     stats = {"model": 0, "fallback": 0}
+    near_ms = STREAM_OVERLAP_BEATS * 60000.0 / bpm
     for i, (n, ob) in enumerate(zip(notes, objs)):
         if ob.first:
             w = Walk(x=w.x, y=w.y, heading=w.heading)
@@ -179,7 +210,8 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
             if "turn" in lg:
                 return lg["turn"]
             if b not in turn_cache:
-                turn_cache[b] = model.turn_logits(out["hidden"], torch.tensor([[b]]))[0, 0]
+                t = model.turn_logits(out["hidden"], torch.tensor([[b]]))[0, 0]
+                turn_cache[b] = t
             return turn_cache[b]
         length = n.slider_beats * px_per_beat
         placed = None
@@ -195,10 +227,16 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
         far = lg["dist"].clone()
         far[0] = -1e9
         prev = None
+        mid_stream = not stack and not w.last_stack and w.last_dist >= STACK_PX and in_stream_move(objs, i)
         if SAME_PULL > 0 and not stack and not w.last_stack and w.last_dist >= STACK_PX \
                 and same_rhythm(objs, i):
             prev = w.last_dist
             far = _pull(far, prev)
+        elif mid_stream and STREAM_PULL > 0:
+            k = STREAM_PULL_BY_KINDS.get((objs[i - 2].kind, objs[i - 1].kind, ob.kind), 0.0)
+            if k > 0:
+                prev = w.last_dist
+                far = _pull(far, prev, STREAM_PULL * k)
         first_head = None
         for k in range(MAX_TRIES):
             # a drawn distance gets TURN_TRIES directions before it is redrawn:
@@ -223,6 +261,7 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
             if not _inside(p):
                 continue
             if not stack and any(n.time - t < OVERLAP_MS and math.dist(p, (rx, ry)) < OVERLAP_R * radius
+                                 and not (mid_stream and n.time - t <= near_ms)
                                  for t, rx, ry in recent[:-1]):
                 continue
             if n.slider_beats:
@@ -265,7 +304,7 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
         if trace is not None and i > 0 and not ob.first:
             trace.append({"gap": ob.gap, "kind": ob.kind, "prev_slider": w.last_kind == SLIDER, "stack": stack, "first_d": first_draw[0],
                           "first_turn": first_draw[1], "d": placed[2],
-                          "turn": wrap(placed[1] - w.heading), "tries": k + 1,
+                          "turn": wrap(placed[1] - w.heading), "tries": k + 1, "mid_stream": mid_stream, "prev_d": w.last_dist * spacing_scale,
                           "first_head": first_head})
         p, move_dir, d, fit = placed
         n.pos = p

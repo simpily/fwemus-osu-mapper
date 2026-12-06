@@ -63,6 +63,9 @@ def main() -> None:
                     help="v1.4.2's turn head: turn drawn without knowing the distance")
     ap.add_argument("--no-bend", dest="bend", action="store_false",
                     help="no slider-bend head (v1.4.2)")
+    ap.add_argument("--extra", nargs="+", default=[],
+                    help="more training data in placement.npz's format, e.g. placement_rollout.npz "
+                         "(v1.4.4: the model's own placements)")
     ap.add_argument("--init", help="start from models/placement/<init>/best.pt (fine-tune)")
     ap.add_argument("--stars", type=float, nargs=2, default=(0.0, 99.0), metavar=("LO", "HI"),
                     help="train and validate only on difficulties in [LO, HI) stars")
@@ -71,6 +74,10 @@ def main() -> None:
 
     z = np.load(DATA)
     tr = sequences(z, "train", args.length, args.length // 2, args.stars)
+    for extra in args.extra:
+        e = sequences(np.load(DATA.parent / extra), "train", args.length, args.length // 2, args.stars)
+        tr = tuple(torch.cat([a, b]) for a, b in zip(tr, e))
+        print(f"+ {extra}: {len(e[0])} sequences", flush=True)
     va = sequences(z, "val", args.length, args.length, args.stars)
     if args.init:
         state = torch.load(MODELS / args.init / "best.pt", map_location="cpu")
