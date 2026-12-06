@@ -1,0 +1,205 @@
+"""Placement data and features (roadmap step 11, v1.4).
+
+Every object is described by how the cursor gets to it: the *move* from the
+previous object's end (distance, and turn relative to the direction the
+cursor was going), and for sliders the direction the slider leaves its head
+(relative to that move). The model predicts these from the rhythm around
+the object and the moves before it, so the same code describes ranked maps
+(training) and the map being generated.
+
+Heading: the direction the cursor is travelling after an object. After a
+slider with a body of 10 px or more it is the direction the slider arrives
+at its tail; otherwise it is the direction of the last move longer than a
+stack (8 px).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .beatmap import Beatmap
+from .slider_path import direction_along, slider_path
+
+STACK_PX = 8.0
+DIST_EDGES = np.r_[0.0, STACK_PX, np.arange(16.0, 641.0, 16.0)]   # 0-8 = stack, ..., 624-640
+N_DIST = len(DIST_EDGES)            # last bin: 640+
+N_ANGLE = 36                        # 10 degree bins over -180..180
+PLAY_W, PLAY_H = 512.0, 384.0
+N_FEATURES = 26
+CIRCLE, SLIDER = 1, 2
+
+
+def wrap(a: float) -> float:
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def dist_bin(d: float) -> int:
+    return int(min(np.searchsorted(DIST_EDGES, d, side="right") - 1, N_DIST - 1))
+
+
+def dist_from_bin(b: int, u: float) -> float:
+    """A distance inside bin b (u in 0..1 picks where)."""
+    if b == 0:
+        return 0.0
+    lo = DIST_EDGES[b]
+    hi = DIST_EDGES[b + 1] if b + 1 < N_DIST else lo + 64.0
+    return float(lo + u * (hi - lo))
+
+
+def angle_bin(a: float) -> int:
+    return int((wrap(a) + math.pi) / (2 * math.pi) * N_ANGLE) % N_ANGLE
+
+
+def angle_from_bin(b: int, u: float) -> float:
+    return -math.pi + (b + u) * 2 * math.pi / N_ANGLE
+
+
+@dataclass
+class Obj:
+    """One object as the placement model sees it. Rhythm fields are known
+    before placing; x..tail_dir are filled in when it is placed."""
+    time: float
+    kind: int                    # 1 circle, 2 slider
+    gap: float                   # beats from the previous object's end to this start
+    gap_start: float             # beats from the previous object's start
+    gap_next: float              # beats from this object's end to the next start (lookahead)
+    slide_beats: float = 0.0     # per slide
+    slides: int = 1
+    new_combo: bool = False
+    snap: int = 3                # 0 beat, 1 half, 2 quarter, 3 other
+    first: bool = False          # first object, or first after a spinner / long break
+    x: float = 0.0
+    y: float = 0.0
+    ex: float = 0.0              # end position
+    ey: float = 0.0
+    head_dir: float = 0.0        # direction the slider leaves its head
+    tail_dir: float = 0.0        # direction it arrives at its end
+    body: float = 0.0            # distance head -> end (px)
+
+
+def snap_class(beats: float) -> int:
+    f = beats % 1.0
+    for k, (a, tol) in enumerate(((0.0, 0.02), (0.5, 0.02), (0.25, 0.02))):
+        if min(abs(f - a), abs(f - 1 - a), abs(f - a - 0.5) if k == 2 else 9) < tol:
+            return k
+    return 3
+
+
+def objects_from_beatmap(bm: Beatmap) -> list[Obj]:
+    """Placement objects of a ranked map (spinners dropped: the next object
+    starts a new sequence)."""
+    idx = bm.timing()
+    out: list[Obj] = []
+    prev_end_t = prev_start_t = None
+    reset = True
+    hos = sorted(bm.hit_objects, key=lambda o: o.time)
+    for k, o in enumerate(hos):
+        if o.is_spinner or o.is_hold:
+            reset, prev_end_t = True, idx.end_time(o)
+            continue
+        bl = idx.beat_length_at(o.time) or 500.0
+        end_t = idx.end_time(o)
+        gap = 99.0 if prev_end_t is None else (o.time - prev_end_t) / bl
+        nxt = next((h for h in hos[k + 1:] if not (h.is_spinner or h.is_hold)), None)
+        ob = Obj(time=float(o.time), kind=SLIDER if o.is_slider else CIRCLE, gap=gap,
+                 gap_start=99.0 if prev_start_t is None else (o.time - prev_start_t) / bl,
+                 gap_next=99.0 if nxt is None else (nxt.time - end_t) / bl,
+                 new_combo=o.new_combo, first=reset or gap > 8,
+                 x=float(o.x), y=float(o.y))
+        pos = idx.beat_position(o.time)
+        ob.snap = snap_class(pos[1]) if pos else 3
+        ob.ex, ob.ey = ob.x, ob.y
+        if o.is_slider:
+            path = slider_path(o)
+            ob.slides = max(o.slides, 1)
+            ob.slide_beats = idx.slider_span_duration(o) / bl
+            ob.head_dir = direction_along(path)
+            tail = (float(path[-1, 0]), float(path[-1, 1]))
+            ob.body = math.dist((ob.x, ob.y), tail)
+            if ob.slides % 2:
+                ob.ex, ob.ey = tail
+                ob.tail_dir = direction_along(path, from_end=True)
+            else:
+                ob.tail_dir = wrap(ob.head_dir + math.pi)
+        out.append(ob)
+        prev_end_t, prev_start_t, reset = end_t, float(o.time), False
+    return out
+
+
+@dataclass
+class Walk:
+    """Cursor state while walking through a map's objects in order."""
+    x: float = PLAY_W / 2
+    y: float = PLAY_H / 2
+    heading: float = 0.0
+    last_dist: float = 0.0
+    last_turn: float = 0.0
+    last_stack: bool = True
+    last_kind: int = CIRCLE
+    last_body: float = 0.0
+    history: list = field(default_factory=list)
+
+
+def features(ob: Obj, w: Walk, cond: np.ndarray) -> np.ndarray:
+    """Inputs for placing `ob` given the walk so far. cond = (stars, cs,
+    bpm, slider multiplier)."""
+    f = np.zeros(N_FEATURES, np.float32)
+    f[0] = min(ob.gap, 4.0) / 4
+    f[1] = float(ob.gap > 2)
+    f[2] = min(ob.gap_start, 4.0) / 4
+    f[3] = float(ob.kind == SLIDER)
+    f[4] = min(ob.slide_beats, 2.0) / 2
+    f[5] = float(ob.slides > 1)
+    f[6] = float(ob.new_combo)
+    f[7 + ob.snap] = 1.0
+    f[11] = min(ob.gap_next, 4.0) / 4
+    f[12] = float(w.last_kind == SLIDER)
+    f[13], f[14], f[15], f[16] = cond[0] / 10, cond[1] / 10, cond[2] / 300, cond[3] / 3
+    f[17] = min(w.last_dist, 640.0) / 200
+    f[18], f[19] = math.cos(w.last_turn), math.sin(w.last_turn)
+    f[20] = float(w.last_stack)
+    f[21], f[22] = w.x / PLAY_W, w.y / PLAY_H
+    f[23], f[24] = math.cos(w.heading), math.sin(w.heading)
+    f[25] = float(ob.first)
+    return f
+
+
+def move_targets(ob: Obj, w: Walk) -> tuple[int, int, int, float, float]:
+    """(distance bin, turn bin, slider-direction bin, move angle, distance)
+    for an object that has been placed; turn/slider bins are -1 where they
+    don't apply (stacks, first objects, circles)."""
+    dx, dy = ob.x - w.x, ob.y - w.y
+    d = math.hypot(dx, dy)
+    stack = d < STACK_PX
+    move_dir = w.heading if stack else math.atan2(dy, dx)
+    turn = -1 if (stack or ob.first) else angle_bin(move_dir - w.heading)
+    sl = angle_bin(ob.head_dir - move_dir) if ob.kind == SLIDER and ob.body >= 10 else -1
+    return dist_bin(d), turn, sl, move_dir, d
+
+
+def advance(ob: Obj, w: Walk, move_dir: float, d: float) -> None:
+    """Update the walk after `ob` is placed."""
+    stack = d < STACK_PX
+    w.last_turn = 0.0 if stack or ob.first else wrap(move_dir - w.heading)
+    w.last_dist, w.last_stack = d, stack
+    w.heading = ob.tail_dir if ob.kind == SLIDER and ob.body >= 10 else move_dir
+    w.x, w.y = ob.ex, ob.ey
+    w.last_kind, w.last_body = ob.kind, ob.body
+
+
+def encode_map(objs: list[Obj], cond: np.ndarray):
+    """Features (n, N_FEATURES) and targets (n, 3) of a ranked map."""
+    w = Walk()
+    X = np.zeros((len(objs), N_FEATURES), np.float32)
+    Y = np.zeros((len(objs), 3), np.int64)
+    for i, ob in enumerate(objs):
+        if ob.first:
+            w = Walk(x=w.x, y=w.y, heading=w.heading)
+        X[i] = features(ob, w, cond)
+        db, tb, sb, move_dir, d = move_targets(ob, w)
+        Y[i] = (db, tb, sb)
+        advance(ob, w, move_dir, d)
+    return X, Y

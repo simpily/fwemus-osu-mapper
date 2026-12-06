@@ -645,19 +645,27 @@ class Result:
 
 
 def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filename: str,
-             title: str, artist: str, calibrate: bool = True, probs=None) -> Result:
+             title: str, artist: str, calibrate: bool = True, probs=None,
+             placement=None) -> Result:
     """Build a map. With calibrate, search the spacing scale (and, when the
     spacing limits can't reach the target, the density) until rosu-pp gives
     the target star rating within 0.1.
 
     probs (rhythm_infer.TickProbs, v1.2): rhythm, sliders and combos from the
-    model; density then scales the model's own note count (p > 0.8)."""
+    model; density then scales the model's own note count (p > 0.8).
+    placement (placement_model.PlacementModel, v1.4): note positions and
+    slider directions from the placement model instead of the random walk."""
     radius = 54.4 - 4.48 * st.cs
     min_scale = max(0.5, 1.8 * radius / st.spacing)   # 1/2-beat notes never overlap
     # v1.2: spacing may grow only 35% past the ranked median before notes are
     # added, so a sparse rhythm isn't made hard by huge jumps (play-test:
     # One Last Kiss at 112 BPM reached 4.5 stars with x1.9 spacing, "boring")
     max_scale = 1.35 if probs is not None else 2.2
+    # v1.4: the placement model picks its own distances; squeezing them
+    # below x0.8 turned Freedom Dive 7.2* jumps into overlaps (x0.52), so
+    # past that the density goes down instead
+    if placement is not None:
+        min_scale = max(min_scale, 0.8)
 
     base_count = len(model_rhythm(probs)) if probs is not None else 0
 
@@ -674,8 +682,13 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
                 raise ValueError("no notes found (is the audio silent?)")
             notes = assign_sliders(notes, audio, timing, cfg, np.random.default_rng(st.seed + 1))
         assign_combos_and_hitsounds(notes)
-        place(notes, cfg, timing, np.random.default_rng(st.seed + 2), scale,
-              varied=probs is not None)
+        if placement is not None:
+            from .placement_infer import place_with_model
+            place_with_model(notes, cfg, np.random.default_rng(st.seed + 2), scale, placement,
+                             timing.bpm)
+        else:
+            place(notes, cfg, timing, np.random.default_rng(st.seed + 2), scale,
+                  varied=probs is not None)
         bm = build_beatmap(notes, timing, cfg, audio_filename=audio_filename,
                            title=title, artist=artist)
         return Result(beatmap=bm, timing=timing, settings=cfg, stars=star_rating(bm),

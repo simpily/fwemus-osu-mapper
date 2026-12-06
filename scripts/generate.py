@@ -32,7 +32,7 @@ from osu_mapper.audio import TimingEstimate, estimate_timing, load
 from osu_mapper.generate import CREATOR, MAPPER_NAME, Settings, difficulty_name, generate
 from osu_mapper.osz import extract_audio, write_osz
 
-VERSION = {"model": "v1.3.1", "rules": "v1"}
+VERSION = {"model": "v1.4", "rules": "v1"}
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,6 +52,9 @@ def main() -> int:
     ap.add_argument("--rhythm", choices=("model", "rules"), default="model",
                     help="model = v1.2 rhythm model (default), rules = v1")
     ap.add_argument("--model", default="main", help="rhythm model name (models/rhythm/<name>)")
+    ap.add_argument("--placement", choices=("model", "rules"), default="model",
+                    help="model = placement model (v1.4, default with --rhythm model), rules = random walk")
+    ap.add_argument("--placement-model", default="main", help="models/placement/<name>")
     ap.add_argument("--stars", type=float, default=4.5, help="target star rating (3-5.5 tuned)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--density", type=float, help="objects per beat (default from --stars)")
@@ -105,8 +108,13 @@ def main() -> int:
         model = load_rhythm_model(args.model)
         feats = song_features(audio_path, use_vocals=model.cfg.use_vocals)
         probs = predict_song(model, feats, timing, audio.duration_ms, st)
+    pmodel = None
+    if args.rhythm == "model" and args.placement == "model":
+        from osu_mapper.placement_infer import load_placement_model
+
+        pmodel = load_placement_model(args.placement_model)
     res = generate(audio, timing, st, audio_filename=f"audio{ext}", title=title,
-                   artist=artist, calibrate=not args.no_calibrate, probs=probs)
+                   artist=artist, calibrate=not args.no_calibrate, probs=probs, placement=pmodel)
 
     bm = res.beatmap
     # Name from the star rating the map actually got

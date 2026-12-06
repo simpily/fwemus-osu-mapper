@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams. (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model, v1.4.x for its follow-ups). (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -135,10 +135,26 @@ Predict where each object goes, given the rhythm and the previous objects.
 
 **Done when:** spacing and angle distributions are close to human per star band (half-beat spacing within 10%), zero playability errors, and the samples feel better than v1 to play.
 
+**Progress (v1.4, 2026-12-06):** `slider_path.py` rebuilds every slider's path (linear, perfect circle, Bezier) so moves are measured from the slider's end; `build_placement.py` turns the 2,077 v1.2 difficulties into 1.05 M objects (26 inputs each: gaps, kind, snap, new combo, stars/CS/BPM/SV, last move, position, heading). The model (`placement_model.py`, 0.96 M parameters) is a 2-layer GRU over the object sequence with three heads: distance (stack, 16 px bins to 640), turn from the previous move (10° bins) and the slider's head direction from the move (10° bins); 30 epochs, 10 min on the M4, best val loss 6.12. Generation (`placement_infer.py`) samples one object at a time at temperature 0.85 and keeps v1's rules as a filter (playfield, overlaps, slider fit), with v1's walk as the fallback (2-3% of notes). Fixes found on the val split: stack-or-not is drawn once at the model's own odds (retrying let stacks win, and temperature turned likely stacks into near-certain ones); a drawn distance gets 6 directions before it is redrawn (long jumps hit the walls, so redrawing favoured short ones); with the placement model the star calibration may shrink spacing only to x0.8, then it lowers density (Freedom Dive 7.2★ went to x0.52 and overlapped).
+
+`scripts/eval_placement.py` places the 135 val difficulties with their human rhythm (no star calibration) and compares medians:
+
+| | human | v1.3 walk | v1.4 model |
+|---|---|---|---|
+| move, 1/2 beat (px) | 131 | 128 | 128 |
+| move, 1 beat (px) | 139 | 157 | 151 |
+| turns over 120° | 0.20 | 0.16 | 0.22 |
+| turn mean (°) | 69 | 71 | 75 |
+| spacing consistency (0 = equal rhythms get equal spacing) | 0.14 | 0.00 | 0.23 |
+| slider direction vs move (°) | 66 | 6 | 78 |
+| out of playfield | 3 | 0 | 0 |
+
+By star band the 1/2-beat move is within 10% of human up to 4★ and above 6★, about 20% short at 4-6★ (star calibration widens it in real maps). Human maps stack a 1/4 circle double 55% of the time; the model learned it (Fatal). Play-test (One Last Kiss, Fatal, Freedom Dive 7.2★ and 4.8★): feels better. Still to improve in v1.4.x: spacing a bit less regular than human, slider directions turn a bit too much, 4-6★ jumps short, stream shapes, test-split run of the done-when check.
+
 ### Step 12: Slider shapes and combos (small)
 
-- Slider shapes stay rule-based in v1.x (straight and gentle arcs), but the slider's direction and bend come from the placement model's turn.
-- New combo from the rhythm model's new-combo output instead of "every bar".
+- Slider shapes stay rule-based in v1.x (straight and gentle arcs), but the slider's direction and bend come from the placement model's turn. *(v1.4: direction from the model; shape and bend still drawn by the v1.3 rules.)*
+- New combo from the rhythm model's new-combo output instead of "every bar". *(done in v1.2)*
 
 **Done when:** new-combo share and combo length per star band are close to human.
 

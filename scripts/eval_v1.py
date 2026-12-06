@@ -70,9 +70,11 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0, help="only the first N sets")
     ap.add_argument("--rhythm", choices=("rules", "model"), default="rules")
     ap.add_argument("--model", default="main", help="rhythm model name")
+    ap.add_argument("--placement", choices=("model", "rules"), default="model",
+                    help="with --rhythm model: placement model (v1.4) or the random walk (v1.3)")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
-    ver = "v1.3.1" if args.rhythm == "model" else "v1"
+    ver = ("v1.4" if args.placement == "model" else "v1.3.1") if args.rhythm == "model" else "v1"
     args.out = args.out or ROOT / "data" / "processed" / f"eval_{ver}.csv"
     model = song_key = None
     if args.rhythm == "model":
@@ -80,6 +82,11 @@ def main() -> int:
         from osu_mapper.songs import FEATURES
 
         model = load_rhythm_model(args.model)
+        pmodel = None
+        if args.placement == "model":
+            from osu_mapper.placement_infer import load_placement_model
+
+            pmodel = load_placement_model()
         song_key = pd.read_csv(ROOT / "data" / "processed" / "v2_index.csv").drop_duplicates(
             "set_id").set_index("set_id").song_key
 
@@ -115,7 +122,7 @@ def main() -> int:
                 probs = predict_song(model, feats, timing, audio.duration_ms, st) if model else None
                 with redirect_stdout(io.StringIO()):
                     res = generate(audio, timing, st, audio_filename="audio", title="",
-                                   artist="", probs=probs)
+                                   artist="", probs=probs, placement=pmodel if model else None)
                 g_times = [o.time for o in res.beatmap.hit_objects]
                 for tol in (20, 50):
                     f = rhythm_f1(g_times, h_times, tol)

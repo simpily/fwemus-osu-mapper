@@ -1,0 +1,168 @@
+"""Place a map's notes with the placement model (v1.4).
+
+For each note in order: the model reads the note's rhythm and the walk so
+far and gives distributions over the move's distance and turn (and, for a
+slider, the direction it leaves its head). A move is sampled from them and
+kept if it passes v1's rules (inside the playfield, not on top of a recent
+note unless it is a stack, the slider fits); otherwise it is drawn again,
+up to MAX_TRIES times, then v1's rule-based choice is used. The spacing
+scale from the star calibration multiplies the sampled distances.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import torch
+
+from .placement import (CIRCLE, SLIDER, STACK_PX, Obj, Walk, advance, angle_from_bin,
+                        dist_from_bin, features, wrap)
+from .placement_model import PlacementConfig, PlacementModel
+
+ROOT = Path(__file__).resolve().parents[2]
+MODELS = ROOT / "models" / "placement"
+MAX_TRIES = 24
+TURN_TRIES = 6
+TEMPERATURE = 0.85
+
+
+def load_placement_model(name: str = "main") -> PlacementModel:
+    path = MODELS / name / "best.pt"
+    if not path.exists():
+        raise FileNotFoundError(f"no placement model at {path}: run scripts/build_placement.py "
+                                f"and scripts/train_placement.py --name {name}")
+    state = torch.load(path, map_location="cpu")
+    model = PlacementModel(PlacementConfig(**state["config"]))
+    model.load_state_dict(state["model"])
+    return model.eval()
+
+
+def _snap(tick: int) -> int:
+    return {0: 0, 2: 1}.get(tick % 4, 2)
+
+
+def note_objects(notes) -> list[Obj]:
+    """Placement objects for generator notes (ticks on the 1/4 grid)."""
+    out = []
+    for i, n in enumerate(notes):
+        end = n.tick + n.slider_beats * n.slides * 4
+        prev_end = None if i == 0 else notes[i - 1].tick + notes[i - 1].slider_beats * notes[i - 1].slides * 4
+        gap = 99.0 if prev_end is None else (n.tick - prev_end) / 4
+        out.append(Obj(time=n.time, kind=SLIDER if n.slider_beats else CIRCLE, gap=gap,
+                       gap_start=99.0 if i == 0 else (n.tick - notes[i - 1].tick) / 4,
+                       gap_next=99.0 if i + 1 == len(notes) else (notes[i + 1].tick - end) / 4,
+                       slide_beats=n.slider_beats, slides=n.slides, new_combo=n.new_combo,
+                       snap=_snap(n.tick), first=i == 0 or gap > 8))
+    return out
+
+
+def _sample(logits: torch.Tensor, rng: np.random.Generator) -> int:
+    p = torch.softmax(logits / TEMPERATURE, -1).double().numpy()
+    return int(rng.choice(len(p), p=p / p.sum()))
+
+
+@torch.no_grad()
+def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
+                     model: PlacementModel, bpm: float) -> dict:
+    """Sets pos / curve / end_pos of every note. Returns counts of how notes
+    were placed (model, fallback)."""
+    from .generate import (PLAY_H, PLAY_W, _choose, _fit_slider, _gap_factor, _inside,
+                           _path_points, _slider_path, _slider_style)
+
+    radius = 54.4 - 4.48 * st.cs
+    px_per_beat = 100.0 * st.slider_multiplier
+    cond = np.array([st.stars, st.cs, bpm, st.slider_multiplier], np.float32)
+    objs = note_objects(notes)
+    w = Walk()
+    state = None
+    recent: list[tuple[float, float, float]] = []
+    stats = {"model": 0, "fallback": 0}
+    for i, (n, ob) in enumerate(zip(notes, objs)):
+        if ob.first:
+            w = Walk(x=w.x, y=w.y, heading=w.heading)
+        x = torch.from_numpy(features(ob, w, cond))[None, None]
+        out, state = model(x, state)
+        lg = {k: v[0, 0] for k, v in out.items()}
+        length = n.slider_beats * px_per_beat
+        placed = None
+        # stack or not is decided once; retries only redraw real moves, so
+        # rejections (walls, overlaps) can't push the map into stacking
+        # (at the model's own odds: temperature would push the yes/no choice
+        # towards whichever is likelier, e.g. 76% stacked 1/4 notes in Fatal)
+        p_stack = float(torch.softmax(lg["dist"], -1)[0])
+        stack = i > 0 and not ob.first and rng.random() < p_stack
+        far = lg["dist"].clone()
+        far[0] = -1e9
+        for k in range(MAX_TRIES):
+            # a drawn distance gets TURN_TRIES directions before it is redrawn:
+            # redrawing at once would favour short moves (long ones hit walls)
+            if k % TURN_TRIES == 0:
+                d = 0.0 if stack else dist_from_bin(_sample(far, rng), rng.random()) * spacing_scale
+            if ob.first and i > 0:
+                turn = rng.uniform(-math.pi, math.pi)
+            else:
+                turn = 0.0 if stack else angle_from_bin(_sample(lg["turn"], rng), rng.random())
+            move_dir = w.heading + turn
+            p = (w.x + d * math.cos(move_dir), w.y + d * math.sin(move_dir))
+            if i == 0:
+                p = (PLAY_W / 2 + rng.uniform(-80, 80), PLAY_H / 2 + rng.uniform(-60, 60))
+            if not _inside(p):
+                continue
+            if not stack and any(n.time - t < 2000 and math.dist(p, (rx, ry)) < 1.6 * radius
+                                 for t, rx, ry in recent[:-1]):
+                continue
+            if n.slider_beats:
+                head = move_dir + angle_from_bin(_sample(lg["slider"], rng), rng.random())
+                shape, bend = _slider_style(length, rng, True)
+                if shape == "wave":   # its first tangent leans off the chord: aim the tangent
+                    head -= math.atan2(0.22 * bend, 1 / 3)
+                fit = None
+                for b in (bend, -bend, 0.0):
+                    ct, pts, end, out_h = _slider_path(p, head, length, b, shape)
+                    if all(_inside(q) for q in _path_points(p, ct, pts)):
+                        fit = (ct, pts, end, out_h)
+                        break
+                if fit is None:
+                    continue
+                placed = (p, move_dir, d, fit)
+            else:
+                placed = (p, move_dir, d, None)
+            break
+        if placed is None:   # v1's rules
+            stats["fallback"] += 1
+            gap = max(ob.gap, 0.25) if not ob.first else 1.0
+            dist = max(st.spacing * spacing_scale * _gap_factor(gap), 1.1 * radius)
+            p = _choose((w.x, w.y), w.heading, dist, n, recent, radius, px_per_beat, rng)
+            d = math.dist(p, (w.x, w.y))
+            move_dir = math.atan2(p[1] - w.y, p[0] - w.x) if d >= STACK_PX else w.heading
+            fit = None
+            if n.slider_beats:
+                shape, bend = _slider_style(length, rng, True)
+                fit = _fit_slider(p, move_dir, length, bend, shape)
+            placed = (p, move_dir, d, fit)
+        else:
+            stats["model"] += 1
+        p, move_dir, d, fit = placed
+        n.pos = p
+        ob.x, ob.y = p
+        if fit is not None:
+            n.curve_type, n.curve, end, out_h = fit
+            path = _path_points(p, n.curve_type, n.curve)
+            ob.head_dir = math.atan2(path[1][1] - p[1], path[1][0] - p[0])
+            ob.body = math.dist(p, end)
+            if n.slides == 2:
+                n.end_pos, ob.tail_dir = p, wrap(ob.head_dir + math.pi)
+            else:
+                n.end_pos, ob.tail_dir = end, out_h
+        else:
+            n.end_pos = p
+        ob.ex, ob.ey = n.end_pos
+        recent.append((n.time, *n.pos))
+        if n.end_pos != n.pos:
+            recent.append((n.time, *n.end_pos))
+        # the model sees its own (unscaled) distances
+        advance(ob, w, move_dir, d / spacing_scale if d >= STACK_PX else d)
+    return stats

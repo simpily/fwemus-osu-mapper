@@ -46,7 +46,7 @@ The `--dump` files are re-written by our parser. Copy one into the matching song
 
 Writes `outputs/generated/<name>.osz` (double-click to import) plus the `.osu`. `--title-unicode`, `--artist-unicode` and `--source` fill in the original-script names (e.g. `--title Fatal --title-unicode ファタール`). Try `--seed N` for a different layout. If the notes sit on the off-beat, rerun with `--offset-shift 0.5`; `--bpm` / `--offset` set timing by hand (also when the detected BPM is double or half the song's).
 
-How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the onset envelope. **v1.2** (default, needs a trained model in `models/rhythm/main/`): the vocals are separated with Demucs (~20 s), the rhythm model scores every 1/12 beat, and the notes are its most likely 1/4-grid ticks; sliders and new combos come from the model too. **v1** (`--rhythm rules`): notes picked on a 1/4 grid by onset strength, sliders where the sound is sustained. Both then place notes by a random walk with spacing scaled to the time gap and search spacing/density until rosu-pp gives the target stars. Targets per star rating come from the ranked dataset.
+How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the onset envelope. **v1.2** (default, needs a trained model in `models/rhythm/main/`): the vocals are separated with Demucs (~20 s), the rhythm model scores every 1/12 beat, and the notes are its most likely 1/4-grid ticks; sliders and new combos come from the model too. **v1** (`--rhythm rules`): notes picked on a 1/4 grid by onset strength, sliders where the sound is sustained. **v1.4** (default, needs `models/placement/main/`): the placement model picks each note's distance, turn and slider direction from the notes before it (`--placement rules` for v1.3's random walk, scaled to the time gap). Then spacing/density are searched until rosu-pp gives the target stars. Targets per star rating come from the ranked dataset.
 
     python scripts/eval_timing.py     # BPM/offset vs the ranked maps (writes data/processed/timing_eval.csv)
 
@@ -83,6 +83,15 @@ Both scripts resume where they stopped. Output in `data/processed/`:
 
 A 1.8 M-parameter model (convolution over the audio frames, transformer across 32 beats, conditioned on stars, BPM and difficulty settings) predicts for every 1/12-beat tick whether a mapper places a note there, and whether it is a circle or slider. On the frozen test songs it scores rhythm F1 0.74 (v1 0.59, another human mapper 0.75). Adding the separated vocal track made no measurable difference. Models are saved in `models/rhythm/<name>/` (not committed).
 
+## Placement model (v1.4, step 11)
+
+    python scripts/build_placement.py                 # data/processed/placement.npz, ~30 s
+    python scripts/train_placement.py --name main     # ~10 min on an M-series GPU
+    python scripts/watch_training.py                  # live progress and val-loss chart (any terminal)
+    python scripts/eval_placement.py --split val      # human rhythm, model vs v1.3 walk vs human placement
+
+A 0.96 M-parameter GRU reads the map object by object and predicts the next move's distance, its turn from the last move and, for sliders, which way the slider leaves its head. Notes are sampled from it at temperature 0.85; v1's rules (playfield, overlaps, slider fit) reject bad samples. On the val maps its spacing and turns are close to human (docs/ROADMAP.md, step 11). Models are saved in `models/placement/<name>/` (not committed).
+
 ## Next
 
 See [docs/ROADMAP.md](docs/ROADMAP.md): bigger dataset, learned rhythm model, learned placement model.
@@ -104,9 +113,14 @@ Every version also maps one fixed song with the same settings, to compare by pla
     src/osu_mapper/rhythm_eval.py   whole-map prediction, note picking, scoring
     src/osu_mapper/rhythm_infer.py  run the rhythm model on any song (v1.2 generator)
     src/osu_mapper/vocals.py    Demucs vocal separation
+    src/osu_mapper/slider_path.py   slider paths (linear, circle, Bezier) and end points
+    src/osu_mapper/placement.py     v1.4 placement data: objects, moves, model inputs
+    src/osu_mapper/placement_model.py  v1.4 placement GRU and loss
+    src/osu_mapper/placement_infer.py  place a map's notes with the placement model
     scripts/                    download, round-trip, snap stats, timing eval, generate (v1/v2),
                                 separate_vocals, build_dataset, watch (live progress),
-                                train_rhythm, eval_rhythm
+                                train_rhythm, eval_rhythm, build/train/eval_placement,
+                                watch_training (live training chart)
     notebooks/                  analysis notebooks
     tests/fixtures/             sample .osu files from the osu! (lazer) test suite
     data/raw/                   downloaded .osz files

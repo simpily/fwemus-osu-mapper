@@ -91,7 +91,57 @@ def map_stats(bm: Beatmap) -> dict:
                              if not (a.is_spinner or b.is_spinner)),
         "off_grid": sum(s.snap is None for s in snaps),
         "close_overlaps": close,
+        **placement_stats(bm),
     }
+
+
+def placement_stats(bm: Beatmap) -> dict:
+    """How the cursor moves (v1.4 measures), from each object's move off the
+    previous object's end (slider paths included):
+      move_half / move_quarter / move_beat  median distance (px) of moves
+                     whose gap (previous end to this start) is 1/2, 1/4, 1 beat
+      turn_sharp     share of turns over 120 degrees (back-and-forth jumps)
+      turn_straight  share under 30 degrees (straight-line flow)
+      turn_mean      mean |turn| in degrees
+      spacing_consistency  median |d1 - d2| / mean(d1, d2) over consecutive
+                     moves with the same gap (1/2 or 1 beat): 0 = equal rhythm,
+                     equal spacing
+      slider_turn    median |angle| between the move into a slider and the
+                     direction its body leaves (degrees)
+    Stacks (moves under 8 px) count for distances but not turns.
+    """
+    from .placement import STACK_PX, Walk, advance, move_targets, objects_from_beatmap, wrap
+
+    objs = objects_from_beatmap(bm)
+    w, dists, gaps, turns, sl = Walk(), [], [], [], []
+    for ob in objs:
+        if ob.first:
+            w = Walk(x=w.x, y=w.y, heading=w.heading)
+        heading = w.heading
+        _, _, _, move_dir, d = move_targets(ob, w)
+        dists.append(d); gaps.append(ob.gap if not ob.first else np.nan)
+        if d >= STACK_PX and not ob.first:
+            turns.append(abs(math.degrees(wrap(move_dir - heading))))
+        if ob.kind == 2 and ob.body >= 10 and d >= STACK_PX:
+            sl.append(abs(math.degrees(wrap(ob.head_dir - move_dir))))
+        advance(ob, w, move_dir, d)
+    d, g = np.array(dists), np.array(gaps)
+    out = {}
+    for name, gap in (("move_quarter", 0.25), ("move_half", 0.5), ("move_beat", 1.0)):
+        m = np.abs(g - gap) < 0.03
+        out[name] = float(np.median(d[m])) if m.any() else float("nan")
+    tr = np.array(turns)
+    out["turn_sharp"] = float((tr > 120).mean()) if len(tr) else float("nan")
+    out["turn_straight"] = float((tr < 30).mean()) if len(tr) else float("nan")
+    out["turn_mean"] = float(tr.mean()) if len(tr) else float("nan")
+    rel = []
+    for i in range(1, len(d)):
+        for gap in (0.5, 1.0):
+            if abs(g[i] - gap) < 0.03 and abs(g[i - 1] - gap) < 0.03 and d[i] + d[i - 1] > 2 * STACK_PX:
+                rel.append(abs(d[i] - d[i - 1]) / ((d[i] + d[i - 1]) / 2))
+    out["spacing_consistency"] = float(np.median(rel)) if rel else float("nan")
+    out["slider_turn"] = float(np.median(sl)) if sl else float("nan")
+    return out
 
 
 def star_rating(bm: Beatmap) -> float:

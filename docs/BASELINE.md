@@ -93,3 +93,23 @@ Map: `outputs/baseline/v1.3/`.
 | Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
 
 Play-test (2026-12-05): feels way better. GEMN "Fatal" (4.8★, 32% sliders, up from 10% in v1.2.2) too.
+
+## v1.4 (placement model)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.4)"
+
+Map: `outputs/baseline/v1.4/`. Same rhythm and sliders as v1.3; positions and slider directions from the placement model.
+
+| | v1.3 | v1.4 |
+|---|---|---|
+| Objects / sliders | 515 / 61% | 515 / 61% |
+| Slider shapes (straight / arc / S-curve) | 113 / 164 / 37 | 94 / 177 / 43 |
+| Stars (target 4.5) | 4.45 | 4.41 (spacing x1.34) |
+| Move at 1/2 beat / 1 beat (median px) | 155 / 193 | 143 / 187 |
+| Turns over 120° / mean turn | 0.25 / 88° | 0.40 / 95° |
+| Spacing consistency (human ~0.14) | 0.00 | 0.18 |
+| Slider direction vs move (human ~66°) | 7° | 100° |
+| Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Play-test (2026-12-06), with GEMN "Fatal" 4.8★ and xi "FREEDOM DiVE↓" 7.2★ / 4.8★ (no vocals): feels better.
+
