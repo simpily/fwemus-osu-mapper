@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement, v1.4.2 = even spacing for repeated rhythms, v1.4.3 = whole streams, turns drawn after the distance, slider bends from the model, v1.4.4 = even streams, denser 4-5★ maps (v1.4.x for further placement follow-ups), v1.5 = tempo and fast-song rhythm (planned, several sessions). (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement, v1.4.2 = even spacing for repeated rhythms, v1.4.3 = whole streams, turns drawn after the distance, slider bends from the model, v1.4.4 = even streams, denser 4-5★ maps, v1.4.5 = narrower streams on fast songs, calibration keeps its closest try (v1.4.x for further placement follow-ups), v1.5 = tempo and fast-song rhythm (planned, several sessions), v1.6 = placement that plans, listens and remembers (planned, after v1.5). (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -215,6 +215,15 @@ Test difficulties (human rhythm, temperature 0.85): v1.4.3 → v1.4.4, ranked in
 
 Also found: `eval_placement` rebuilds each map's rhythm on one timing section, so on maps with several sections (14k of 72k val objects) the "snap" input differs from the training data on 26% of notes (1.4% on single-section maps). Generation itself uses one timing section and is not affected.
 
+**v1.4.5 (2026-12-06): narrower streams on fast songs, closest-try calibration.** Started from FREEDOM DiVE 7.2★ losing 15% of its notes in v1.4.4, but measured and tuned on the population (val), checked on test.
+
+1. *Stream width.* In generation the model draws stream moves (1/4 beat apart, unstacked) wider than ranked maps: test difficulties from 4★, 1.44-1.62x ranked in every star band (ranked 37-45 px); val, 1.36-1.52x in every BPM band from 140 to 210. With human context it matches them (40 px vs 40 px), so it is drift. Under 140 BPM 1/4 notes are spaced rhythms, not streams (ranked 84-105 px), and ours are a little narrower already. Every 1/4-beat move is now scaled by 0.7 from 160 BPM, eased in from 140 (`placement_infer.STREAM_SCALE`); the model keeps seeing its own unscaled distances, so the scale does not compound. Test, stream width vs ranked: 4-5★ 1.52 → 1.21x, 5-6★ 1.62 → 1.17x, 6★+ 1.44 → 1.03x. (Scaling only circle-to-circle moves first made circle → slider moves 1.4x longer than the stream before them; all 1/4 moves are scaled.)
+2. *Calibration keeps its closest try.* Stars are noisy in the spacing: each spacing changes which draws are rejected, so the whole layout (Fatal's 403 notes gave 5.0-6.3★ over x0.8-1.1). The spacing search judged only its last try; it now keeps the closest (`generate.generate`). Fatal had thrown away a 343-note map at 4.67★ and cut to 291 notes.
+
+Health check by band (v1.4.4 → v1.4.5, ranked in brackets): objects per beat 4-5★ 1.17 → 1.23 (1.24), 5-6★ 1.34 → 1.28 (1.28); 1/4-beat moves 4-5★ 25 → 21 px (21), 5-6★ 42 → 29 (35). Rhythm F1 0.70 (better than v1 on 91 of 94), stars within 0.15 on 100% (median error 0.06), no playfield, time-overlap or off-grid errors.
+
+Play-test maps keep all their notes: FREEDOM DiVE 7.2★ 1155 → 1359, Fatal 4.8★ 343 → 403. Their circle streams stay even (0.02-0.04), but the map-level stream spacing is 0.08-0.22 (v1.4.4 0.01-0.03): the restored notes are mostly 1/4-beat slider patterns, which on these two maps are uneven (slider-circle-circle 0.74-0.89, ranked 0.27). Over 40 val maps those patterns match ranked maps already (0.27 vs 0.27, 0.07 vs 0.09, 0.13 vs 0.17), and stronger pulls make them more even than ranked, so they are left as they are.
+
 ### Step 12: Slider shapes and combos (small)
 
 - Slider shapes stay rule-based in v1.x (straight and gentle arcs), but the slider's direction and bend come from the placement model's turn. *(v1.4: direction from the model; shape and bend still drawn by the v1.3 rules.)*
@@ -247,10 +256,19 @@ Parts:
 
 **Done when:** tempo right on 95% of held-out songs; 1/4 share and stream length per BPM and star band close to human with detected timing; F1 no worse than v1.4.1; the play-test feels better.
 
+## v1.6 (planned): placement that plans, listens and remembers
+
+Planned 2026-12-06 after v1.4.4, from what v1.4.x measured. Suggested order: 1, then 3 as the core, then 2 on the new model; 4 and 5 where they fit.
+
+1. **Plan a phrase, not a note.** Now each note is drawn alone and v1's rules reject bad ones: 45% of moves are redrawn, and the survivors lean sideways (slider direction vs move 78-80°, ranked 69°, though with human context the model matches humans exactly). Draw several whole candidates for a bar or two and keep the one the model rates likeliest that passes the rules (beam search or sampling with rescoring). Also aimed at the stream-turn drift (35% of stream turns 45-120°, ranked 11%). Medium effort, no retraining. Goal: slider direction and stream turns within 10% of ranked on the test difficulties.
+2. **Placement hears the music.** Placement sees only rhythm. Add audio inputs per object (loudness, onset strength, vocals on/off, section changes) so jumps follow intensity: big on strong beats, calm in quiet parts. Groundwork for the parked climax-detection idea (not that idea itself). Large: new inputs, retraining.
+3. **A model that looks back over the whole map.** The GRU squeezes the past into one state, so it can't notice "same music as the first chorus" and repeat or mirror that pattern. A Transformer over the objects so far (attention to every earlier note and its audio). Also the most likely fix for drift, which training on the model's own placements did not fix (v1.4.4). Large: new architecture, retraining. The core of v1.6.
+4. **Learned slider shapes.** Sliders are straight / arc / S-curve with a learned bend (v1.4.3). Learn the control points, or pick from a library of human slider shapes by context (length, bend, music), for hooks, zig-zag sliders and shapes that fit the song. Medium. (Was "v3" in the out-of-scope list.)
+5. **Aim at the star target during placement.** Now spacing is squeezed or notes cut afterwards to hit the stars: FREEDOM DiVE 7.2★ loses 15% of its notes, Fatal varies with the seed. Give the model the target aim/speed difficulty and let it choose moves that land there, so the calibration cuts less. Medium to large.
+
 ## Out of scope for v1.x
 
 - Generating maps for variable-BPM songs (v3 or later; multi-BPM maps are still used as training data)
-- Learned slider control points (v3)
 - A single end-to-end audio-to-map model (v3)
 - Song structure / climax detection and lyric-based mapping (parked ideas, after the base versions)
 - Hitsounding beyond the v1 rules

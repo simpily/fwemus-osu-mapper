@@ -74,7 +74,7 @@ def main() -> int:
                     help="with --rhythm model: placement model (v1.4) or the random walk (v1.3)")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
-    ver = ("v1.4.4" if args.placement == "model" else "v1.3.1") if args.rhythm == "model" else "v1"
+    ver = ("v1.4.5" if args.placement == "model" else "v1.3.1") if args.rhythm == "model" else "v1"
     args.out = args.out or ROOT / "data" / "processed" / f"eval_{ver}.csv"
     model = song_key = None
     if args.rhythm == "model":

@@ -753,7 +753,7 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
 
     def search_spacing(density: float) -> Result:
         lo, hi, scale = min_scale, max_scale, min(max(1.0, min_scale), max_scale)
-        res = make(density, scale)
+        res = best = make(density, scale)
         for _ in range(10):
             if abs(res.stars - st.stars) <= 0.1:
                 break
@@ -763,7 +763,14 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
                 hi = scale
             scale = (lo + hi) / 2
             res = make(density, scale)
-        return res
+            if abs(res.stars - st.stars) < abs(best.stars - st.stars):
+                best = res
+        # v1.4.5: the closest try, not the last. Stars are noisy in the
+        # spacing (each spacing changes which draws are rejected, so the
+        # whole layout: Fatal's 403 notes gave 5.0-6.3* at x0.8-1.1), and
+        # judging only the last try threw away a 343-note map at 4.67* and
+        # cut Fatal to 291 notes
+        return best
 
     if not calibrate:
         return make(st.density, 1.0)

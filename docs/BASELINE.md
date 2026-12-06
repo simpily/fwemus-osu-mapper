@@ -187,3 +187,16 @@ Maps: `outputs/baseline/v1.4.4/`.
 | Turns over 120° | 0.29 → 0.26 | 0.23 → 0.24 | 0.27 → 0.33 | 0.22 → 0.33 |
 
 FREEDOM DiVE lost 15% of its notes again: even, unstacked streams cost more stars at x0.8 spacing, so the calibration cut notes (stacked stream moves 16% → 9%).
+
+## v1.4.5 (narrower streams on fast songs, closest-try calibration)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.4.5.2)"
+    python scripts/generate.py "RADWIMPS - Zenzenzense (Movie Version).mp3" --artist RADWIMPS --title "Zenzenzense (Movie Version)" --stars 5.5 --seed 0 --bpm 190 --diff-name "fwemu's 5.5* (v1.4.5.2, 190 BPM)"
+
+Maps: `outputs/baseline/v1.4.5/` (the "v1.4.5.2" files). The play-test maps are named "v1.4.5.2": a first v1.4.5 set, imported before a fix (only circle-to-circle moves were narrowed), had uneven streams.
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Objects (v1.4.4 → v1.4.5) | 515 → 515 | 343 → 403 | 1155 → 1359 | 388 → 388 |
+| Stars | 4.46 → 4.35 | 4.88 → 4.90 | 7.29 → 7.31 | 5.41 → 5.49 |
+| Spacing scale | x1.10 | x0.83 → x0.80 | x0.90 → x0.81 | x0.97 → x0.95 |

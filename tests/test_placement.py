@@ -271,3 +271,41 @@ def test_rollout_targets_are_human_and_p0_is_human_walk():
     X, Y = encode_rollout(objs, cond, m, np.random.default_rng(0), p_model=1.0)
     assert (Y == Y0).all() and not np.allclose(X, X0)
     assert (X[:, 21] >= 0).all() and (X[:, 21] <= 1).all()           # stays in the playfield
+
+
+# v1.4.5 -------------------------------------------------------------------
+
+def test_stream_scale_only_for_fast_songs():
+    from osu_mapper.placement_infer import STREAM_SCALE, STREAM_SCALE_BPM
+    f = lambda bpm: float(np.interp(bpm, STREAM_SCALE_BPM, STREAM_SCALE))
+    assert f(120) == 1.0 and f(140) == 1.0          # slow songs: 1/4 notes are spaced rhythms
+    assert f(160) == 0.7 and f(222) == 0.7
+    assert 0.7 < f(150) < 1.0
+
+
+def test_place_with_model_narrows_streams_at_high_bpm():
+    import osu_mapper.placement_infer as P
+    from osu_mapper.generate import Note, Settings
+
+    class Stub(torch.nn.Module):     # always a 60 px move, turning 0.5 rad (stays on the field)
+        def forward(self, x, state=None, dist_bin=None):
+            dist = torch.full((1, 1, N_DIST), -30.0); dist[..., dist_bin_of(60.0)] = 30.0
+            turn = torch.full((1, 1, N_ANGLE), -30.0); turn[..., angle_bin(0.5)] = 30.0
+            return {"dist": dist, "turn": turn, "slider": torch.zeros(1, 1, N_ANGLE),
+                    "hidden": torch.zeros(1, 1, 4)}, state
+
+    dist_bin_of = dist_bin
+
+    def stream_moves(bpm):
+        notes = [Note(tick=t, time=t * 15000.0 / bpm, strength=1.0, new_combo=t == 0, nc_prob=0.5)
+                 for t in range(3)]                  # two moves: clear of the walls
+        floor, P.STREAM_STACK_FLOOR = P.STREAM_STACK_FLOOR, 0.0     # never stack: only distances
+        try:
+            stats = P.place_with_model(notes, Settings.for_stars(6.0, bpm=bpm), np.random.default_rng(0),
+                                       1.0, Stub(), bpm)
+        finally:
+            P.STREAM_STACK_FLOOR = floor
+        assert stats["fallback"] == 0
+        return np.median([math.dist(a.pos, b.pos) for a, b in zip(notes, notes[1:])])
+
+    assert 0.65 < stream_moves(200.0) / stream_moves(120.0) < 0.75      # x0.7 above 160 BPM

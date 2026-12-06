@@ -66,6 +66,16 @@ STREAM_PULL = 10.0
 STREAM_PULL_BY_KINDS = {(CIRCLE, CIRCLE, CIRCLE): 1.0, (CIRCLE, CIRCLE, SLIDER): 1.0,
                         (SLIDER, CIRCLE, SLIDER): 1.0, (SLIDER, SLIDER, CIRCLE): 0.2,
                         (CIRCLE, SLIDER, SLIDER): 0.2, (SLIDER, SLIDER, SLIDER): 0.2}
+# v1.4.5: in generation the model draws stream moves (1/4 beat apart,
+# unstacked) wider than ranked maps: val maps above 140 BPM, ranked
+# ~40 px, generated 1.36-1.52x that in every BPM band from 140 to 210 and
+# every star band from 4*; with human context it matches them (40 px), so
+# it is drift. Wide streams cost stars, and the calibration then cut notes
+# (FREEDOM DiVE 7.2*: 1359 -> 1155). Stream moves are scaled by 0.7 from
+# 160 BPM (eased in from 140); slower songs' 1/4 notes are spaced rhythms,
+# not streams (ranked 84 px, generated 74), and keep their distance.
+STREAM_SCALE_BPM = (140.0, 160.0)
+STREAM_SCALE = (1.0, 0.7)
 # a move is redrawn if it lands within OVERLAP_R circle radii of a note
 # from the last OVERLAP_MS (not the one just before it)
 OVERLAP_MS = 2000
@@ -198,6 +208,7 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
     recent: list[tuple[float, float, float]] = []
     stats = {"model": 0, "fallback": 0}
     near_ms = STREAM_OVERLAP_BEATS * 60000.0 / bpm
+    stream_scale = float(np.interp(bpm, STREAM_SCALE_BPM, STREAM_SCALE))
     for i, (n, ob) in enumerate(zip(notes, objs)):
         if ob.first:
             w = Walk(x=w.x, y=w.y, heading=w.heading)
@@ -238,6 +249,11 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
                 prev = w.last_dist
                 far = _pull(far, prev, STREAM_PULL * k)
         first_head = None
+        # v1.4.5: every 1/4-beat move gets STREAM_SCALE, sliders included: the
+        # stream pull copies distances across circle -> slider moves too, and
+        # scaling only circle moves made those 1.4x longer than the stream
+        quarter = i > 0 and not ob.first and ob.gap <= 0.26
+        move_scale = spacing_scale * (stream_scale if quarter else 1.0)
         for k in range(MAX_TRIES):
             # a drawn distance gets TURN_TRIES directions before it is redrawn:
             # redrawing at once would favour short moves (long ones hit walls)
@@ -247,7 +263,7 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
                 else:
                     db = _sample(far, rng)
                     d = (prev if prev is not None and db == dist_bin(prev)
-                         else dist_from_bin(db, rng.random())) * spacing_scale
+                         else dist_from_bin(db, rng.random())) * move_scale
             if ob.first and i > 0:
                 turn = rng.uniform(-math.pi, math.pi)
             else:
@@ -294,6 +310,7 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
             p = _choose((w.x, w.y), w.heading, dist, n, recent, radius, px_per_beat, rng)
             d = math.dist(p, (w.x, w.y))
             move_dir = math.atan2(p[1] - w.y, p[0] - w.x) if d >= STACK_PX else w.heading
+            move_scale = spacing_scale   # v1's distance: no stream factor to undo
             fit = None
             if n.slider_beats:
                 shape, bend = _slider_style(length, rng, True)
@@ -325,5 +342,5 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
         if n.end_pos != n.pos:
             recent.append((n.time, *n.end_pos))
         # the model sees its own (unscaled) distances
-        advance(ob, w, move_dir, d / spacing_scale if d >= STACK_PX else d)
+        advance(ob, w, move_dir, d / move_scale if d >= STACK_PX else d)
     return stats
