@@ -111,3 +111,26 @@ def test_banded_placement_picks_by_stars():
     from osu_mapper.placement_infer import BandedPlacement
     b = BandedPlacement(list(range(len(BANDS))))
     assert [b.for_stars(s) for s in (2.0, 4.0, 4.9, 5.5, 7.0, 12.0)] == [0, 1, 1, 2, 3, 3]
+
+
+def test_same_rhythm_pull_leans_to_previous_distance():
+    import osu_mapper.placement_infer as pinf
+    from osu_mapper.placement import dist_bin
+    logits = torch.zeros(N_DIST)                          # the model has no preference
+    pulled = torch.softmax(pinf._pull(logits, 120.0) / pinf.TEMPERATURE, -1)
+    assert int(pulled.argmax()) == dist_bin(120.0)
+    assert float(pulled[0]) < 1.0 / N_DIST                # stacks are never pulled up
+    far = torch.full((N_DIST,), -20.0)
+    far[dist_bin(300.0)] = 0.0                            # a strong model choice still wins
+    assert int(torch.softmax(pinf._pull(far, 120.0), -1).argmax()) == dist_bin(300.0)
+
+
+def test_same_rhythm():
+    from osu_mapper.placement_infer import same_rhythm
+    objs = [Obj(time=0, kind=1, gap=99, gap_start=99, gap_next=0.5, first=True),
+            Obj(time=1, kind=1, gap=0.5, gap_start=0.5, gap_next=0.5),
+            Obj(time=2, kind=1, gap=0.5, gap_start=0.5, gap_next=1),
+            Obj(time=3, kind=1, gap=1, gap_start=1, gap_next=0.25),
+            Obj(time=4, kind=1, gap=0.25, gap_start=0.25, gap_next=0.25),
+            Obj(time=5, kind=1, gap=0.25, gap_start=0.25, gap_next=99)]
+    assert [same_rhythm(objs, i) for i in range(6)] == [False, False, True, False, False, False]

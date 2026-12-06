@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement (v1.4.x for further follow-ups). (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement, v1.4.2 = even spacing for repeated rhythms (v1.4.x for further placement follow-ups), v1.5 = tempo and fast-song rhythm (planned, several sessions). (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -162,6 +162,20 @@ By star band the 1/2-beat move is within 10% of human up to 4★ and above 6★,
 
 Option 1 only changed the <4★ model: for the other bands no fine-tuned epoch beat v1.4 on that band's val maps (12-35 maps each). Option 2 (`--no-film` for v1.4's model) feeds stars, CS, BPM and SV into the GRU's start state and scales/shifts its input and output (FiLM); val loss 6.113 (v1.4 6.122), 13 min. Still off: 3-4★ turns too sharp (0.18 vs 0.06), 4-6★ jumps ~10-15% short, spacing less regular than human. The cause is drift on its own placements, so the next step is training on the model's own context (v1.4.x).
 
+**Health check (2026-12-06, v1.4.1, before v1.4.2).** First full evaluation with the placement model (`scripts/eval_v1.py --rhythm model`, 94 test difficulties, detected timing): rhythm F1 0.70 (v1.3 0.71, v1 0.59; better than v1 on 94 of 94), objects per beat 1.12 (human 1.16, v1.3 1.23: the placement model's maps are harder per note, so the star calibration keeps fewer), stars within 0.15 on 100% (median error 0.06), no playfield, time-overlap or off-grid errors.
+
+**v1.4.2 (2026-12-06): even spacing for repeated rhythms.** Human mappers keep equal rhythms at equal spacing; v1.4.1 drew each distance afresh (spacing consistency 0.25-0.28, human 0.14-0.15; Fatal 0.43). When a move has the same gap (1/2 beat or more) as the one before, the model's distance odds are multiplied by 1 + 2·k, k a bump around the previous distance (width 0.12 in log distance), and a draw in the previous distance's 16 px bin copies it exactly (`placement_infer.SAME_PULL`). The model can still break the pattern when it strongly prefers another distance. Pull strength chosen on val (0 / 2 / 5 / 15 → consistency 0.25 / 0.12 / 0.09 / 0.06). Checked once on the frozen test difficulties (human rhythm, no star calibration):
+
+| | human | v1.3 walk | v1.4.1 | v1.4.2 |
+|---|---|---|---|---|
+| spacing consistency | 0.15 | 0.00 | 0.28 | 0.13 |
+| turns over 120° | 0.20 | 0.16 | 0.22 | 0.20 |
+| turn mean (°) | 70 | 71 | 76 | 73 |
+| slider direction vs move (°) | 69 | 5 | 87 | 77 |
+| 1/2-beat move by band <3 / 3-4 / 4-5 / 5-6 / 6+ (px) | 50 / 92 / 142 / 168 / 182 | 90 / 90 / 135 / 145 / 145 | 58 / 95 / 132 / 154 / 167 | 59 / 91 / 125 / 150 / 172 |
+
+Step 11's "half-beat spacing within 10% of human per band" is met in 2 of 5 bands (under 3★ 17% wide, 4-6★ 11-12% short). Fatal over 5 seeds: consistency 0.30 → 0.09, close overlaps 59 → 55; its stacked 1/4 doubles vary 13-78% from seed to seed with or without the pull (human ~55%). The play-test maps keep more notes where even spacing is easier to aim (One Last Kiss 515 → 592, FREEDOM DiVE 7.2★ 1155 → 1359, longest run 8 → 11).
+
 ### Step 12: Slider shapes and combos (small)
 
 - Slider shapes stay rule-based in v1.x (straight and gentle arcs), but the slider's direction and bend come from the placement model's turn. *(v1.4: direction from the model; shape and bend still drawn by the v1.3 rules.)*
@@ -174,6 +188,25 @@ Option 1 only changed the <4★ model: for the other bands no fine-tuned epoch b
 v1 puts the grid half a beat out on about 1 song in 9. Every ranked map is a labelled example of where the beat is, so a small classifier (beat-synchronous features at the two candidate phases, trained on the step 7 data) can make that call.
 
 **Done when:** on the test songs, on-beat rate goes from 76% (38/43 songs) to 90%+.
+
+## v1.5 (planned): tempo and fast-song rhythm
+
+A long version, spread over several sessions. Planned 2026-12-06 after FREEDOM DiVE 7.2★ lost its streams (v1.4) and a stream-keeping note cut was play-tested and rejected ("feels worse": 834 notes, streams up to 15; patch kept in `outputs/rejected/v1.4.2.patch`, not committed).
+
+What the checks found (`scripts/fit_quarter_threshold.py`, human-map timing, 859 val and fast train difficulties):
+- With the right timing the rhythm model matches human maps at high BPM: 6-7★ at 180+ BPM puts 15.4% of notes on the in-between 1/4 ticks (human 14.7%), and 0.93-1.06x the human note count in every star band.
+- The extra 1/4 notes in generated fast maps come from tempo detection, which folds every BPM into 120-240: about 15% of ranked songs are under 120 and 2% over 240. At 240 and 252 BPM (read as 120 and 126) the half-beat notes become "1/4" notes (27-34% against 1-2%) and real streams can't be placed; under 120 (One Last Kiss 112 → 224) the model's beat is half a real beat and slider speed is computed from the doubled BPM. On the timing test songs: right BPM 84% (36/43), right up to the octave 100%; beat phase right on 94% of 200-240 BPM songs, half a beat out on 6%.
+- FREEDOM DiVE (222 BPM, read correctly) is not a timing problem: the model maps it at 568 notes/min with 37% on in-between 1/4 ticks at 7★ (ranked 7★ maps at 200-245 BPM: median 335/min). Its stream-heavy ranked maps are around 8★; 7.2★ with real jumps can't hold all its streams. 7★+ is also outside the rhythm model's training range (2-7★).
+
+Parts:
+1. **Tempo octave** (half / as is / double): a small classifier trained on the ~550 ranked songs' human BPM (onset density per beat, kick-drum periodicity at each candidate tempo). Goal: right BPM on 95% of held-out songs (now 84%). Letting the rhythm model's confidence choose was already rejected (step 10).
+2. **Beat phase** (step 13, merged here): on-beat vs half a beat out, same kind of classifier.
+3. **More fast maps (option D):** download ranked maps at 200+ BPM (now 95 training difficulties at 200-240 BPM, 30 over 240, none over 7★), run vocal separation (~15 s a song), rebuild the dataset.
+4. **Weight fast maps in training (option B):** sample 200+ BPM maps more often and widen the training range to 8★.
+5. **Stronger conditioning (option C):** BPM and stars set the rhythm model's start state and scale its layers (FiLM), as the placement model does since v1.4.1.
+6. Retrain the rhythm model (~1.5 h), re-run `scripts/eval_v1.py --rhythm model` (F1, stars, 1/4 share and streams per BPM band), remake the baseline maps and play-test (One Last Kiss will move to 112 BPM; its v1.2 112 BPM version felt "too boring", since then slider speed and spacing limits have changed).
+
+**Done when:** tempo right on 95% of held-out songs; 1/4 share and stream length per BPM and star band close to human with detected timing; F1 no worse than v1.4.1; the play-test feels better.
 
 ## Out of scope for v1.x
 
@@ -193,4 +226,5 @@ v1 puts the grid half a beat out on about 1 song in 9. Every ranked map is a lab
 | 10 Integration | code + evaluation | 1 session |
 | 11 Placement model | experiments | 2-4 sessions |
 | 12 Shapes and combos | code | 1 session |
-| 13 Beat phase (optional) | experiments | 1 session |
+| 13 Beat phase (optional) | experiments | 1 session (now part of v1.5) |
+| v1.5 Tempo + fast-song rhythm | downloads, experiments, retrain | several sessions |

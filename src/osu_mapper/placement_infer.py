@@ -18,8 +18,8 @@ from typing import Optional
 import numpy as np
 import torch
 
-from .placement import (BANDS, CIRCLE, SLIDER, STACK_PX, Obj, Walk, advance, angle_from_bin,
-                        dist_from_bin, features, wrap)
+from .placement import (BANDS, CIRCLE, DIST_EDGES, SLIDER, STACK_PX, Obj, Walk, advance, angle_from_bin,
+                        dist_bin, dist_from_bin, features, wrap)
 from .placement_model import PlacementConfig, PlacementModel
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +27,14 @@ MODELS = ROOT / "models" / "placement"
 MAX_TRIES = 24
 TURN_TRIES = 6
 TEMPERATURE = 0.85
+# v1.4.2: a move with the same rhythm as the one before leans towards the
+# same distance (human maps: spacing consistency 0.14, v1.4.1: 0.23). The
+# model's distance odds are multiplied by 1 + SAME_PULL * k, k a bump around
+# the previous distance (SAME_WIDTH in log distance); a draw in the previous
+# distance's own bin copies it exactly.
+SAME_PULL = 2.0   # val: consistency 0.12 (human 0.14; 5 gives 0.09, 15 gives 0.06)
+SAME_WIDTH = 0.12
+_CENTRES = np.array([dist_from_bin(b, 0.5) for b in range(len(DIST_EDGES))])
 
 
 class BandedPlacement:
@@ -74,6 +82,21 @@ def note_objects(notes) -> list[Obj]:
     return out
 
 
+def same_rhythm(objs: list[Obj], i: int) -> bool:
+    """The move into note i has the same gap (1/2 beat or more) as the move
+    before it."""
+    return (i > 1 and not objs[i].first and not objs[i - 1].first and objs[i].gap >= 0.5
+            and abs(objs[i].gap - objs[i - 1].gap) < 0.03)
+
+
+def _pull(logits: torch.Tensor, prev: float) -> torch.Tensor:
+    """Distance logits leaning towards `prev` px (see SAME_PULL)."""
+    with np.errstate(divide="ignore"):
+        k = np.exp(-0.5 * (np.log(np.maximum(_CENTRES, 1e-6) / prev) / SAME_WIDTH) ** 2)
+    k[0] = 0.0
+    return logits + TEMPERATURE * torch.from_numpy(np.log1p(SAME_PULL * k)).to(logits.dtype)
+
+
 def _sample(logits: torch.Tensor, rng: np.random.Generator) -> int:
     p = torch.softmax(logits / TEMPERATURE, -1).double().numpy()
     return int(rng.choice(len(p), p=p / p.sum()))
@@ -113,11 +136,21 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
         stack = i > 0 and not ob.first and rng.random() < p_stack
         far = lg["dist"].clone()
         far[0] = -1e9
+        prev = None
+        if SAME_PULL > 0 and not stack and not w.last_stack and w.last_dist >= STACK_PX \
+                and same_rhythm(objs, i):
+            prev = w.last_dist
+            far = _pull(far, prev)
         for k in range(MAX_TRIES):
             # a drawn distance gets TURN_TRIES directions before it is redrawn:
             # redrawing at once would favour short moves (long ones hit walls)
             if k % TURN_TRIES == 0:
-                d = 0.0 if stack else dist_from_bin(_sample(far, rng), rng.random()) * spacing_scale
+                if stack:
+                    d = 0.0
+                else:
+                    b = _sample(far, rng)
+                    d = (prev if prev is not None and b == dist_bin(prev)
+                         else dist_from_bin(b, rng.random())) * spacing_scale
             if ob.first and i > 0:
                 turn = rng.uniform(-math.pi, math.pi)
             else:

@@ -129,3 +129,20 @@ Map: `outputs/baseline/v1.4.1/`. Same rhythm as v1.4; the placement model reads 
 
 Also made: GEMN "Fatal" 4.8★ and xi "FREEDOM DiVE↓" 7.2★ / 4.8★ (no vocals; the 7.2★ map's 1-beat moves went from 83 to 195 px).
 
+## v1.4.2 (even spacing for repeated rhythms)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.4.2)"
+
+Map: `outputs/baseline/v1.4.2/`. (A different v1.4.2, keeping streams by cutting other notes, was play-tested on 2026-12-06 and rejected; it was never committed.)
+
+| | v1.4.1 | v1.4.2 |
+|---|---|---|
+| Objects | 515 | 592 (even spacing aims easier, so the calibration kept more notes) |
+| Stars (target 4.5) | 4.48 (spacing x1.34) | 4.51 (spacing x1.18) |
+| Spacing consistency (human ~0.14) | 0.19 | 0.15 |
+| Move at 1/2 beat / 1 beat (median px) | 148 / 219 | 113 / 164 |
+| Turns over 120° | 0.35 | 0.26 |
+| Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Also made: GEMN "Fatal" 4.8★ (consistency 0.43 → 0.12) and xi "FREEDOM DiVE↓" 7.2★ (0.26 → 0.14, 1359 objects) / 4.8★ (0.30 → 0.11), no vocals.
+
