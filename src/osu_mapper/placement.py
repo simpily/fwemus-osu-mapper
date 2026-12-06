@@ -80,6 +80,7 @@ class Obj:
     head_dir: float = 0.0        # direction the slider leaves its head
     tail_dir: float = 0.0        # direction it arrives at its end
     body: float = 0.0            # distance head -> end (px)
+    bend: float = 0.0            # v1.4.3: direction change along the path (end tangent - head)
 
 
 def snap_class(beats: float) -> int:
@@ -121,6 +122,7 @@ def objects_from_beatmap(bm: Beatmap) -> list[Obj]:
             ob.head_dir = direction_along(path)
             tail = (float(path[-1, 0]), float(path[-1, 1]))
             ob.body = math.dist((ob.x, ob.y), tail)
+            ob.bend = wrap(direction_along(path, from_end=True) - ob.head_dir)
             if ob.slides % 2:
                 ob.ex, ob.ey = tail
                 ob.tail_dir = direction_along(path, from_end=True)
@@ -169,17 +171,19 @@ def features(ob: Obj, w: Walk, cond: np.ndarray) -> np.ndarray:
     return f
 
 
-def move_targets(ob: Obj, w: Walk) -> tuple[int, int, int, float, float]:
-    """(distance bin, turn bin, slider-direction bin, move angle, distance)
-    for an object that has been placed; turn/slider bins are -1 where they
-    don't apply (stacks, first objects, circles)."""
+def move_targets(ob: Obj, w: Walk) -> tuple[int, int, int, float, float, int]:
+    """(distance bin, turn bin, slider-direction bin, move angle, distance,
+    bend bin) for an object that has been placed; turn/slider/bend bins are
+    -1 where they don't apply (stacks, first objects, circles)."""
     dx, dy = ob.x - w.x, ob.y - w.y
     d = math.hypot(dx, dy)
     stack = d < STACK_PX
     move_dir = w.heading if stack else math.atan2(dy, dx)
     turn = -1 if (stack or ob.first) else angle_bin(move_dir - w.heading)
-    sl = angle_bin(ob.head_dir - move_dir) if ob.kind == SLIDER and ob.body >= 10 else -1
-    return dist_bin(d), turn, sl, move_dir, d
+    long = ob.kind == SLIDER and ob.body >= 10
+    sl = angle_bin(ob.head_dir - move_dir) if long else -1
+    bend = angle_bin(ob.bend) if long else -1
+    return dist_bin(d), turn, sl, move_dir, d, bend
 
 
 def advance(ob: Obj, w: Walk, move_dir: float, d: float) -> None:
@@ -193,15 +197,16 @@ def advance(ob: Obj, w: Walk, move_dir: float, d: float) -> None:
 
 
 def encode_map(objs: list[Obj], cond: np.ndarray):
-    """Features (n, N_FEATURES) and targets (n, 3) of a ranked map."""
+    """Features (n, N_FEATURES) and targets (n, 4: distance, turn, slider
+    direction, slider bend) of a ranked map."""
     w = Walk()
     X = np.zeros((len(objs), N_FEATURES), np.float32)
-    Y = np.zeros((len(objs), 3), np.int64)
+    Y = np.zeros((len(objs), 4), np.int64)
     for i, ob in enumerate(objs):
         if ob.first:
             w = Walk(x=w.x, y=w.y, heading=w.heading)
         X[i] = features(ob, w, cond)
-        db, tb, sb, move_dir, d = move_targets(ob, w)
-        Y[i] = (db, tb, sb)
+        db, tb, sb, move_dir, d, bb = move_targets(ob, w)
+        Y[i] = (db, tb, sb, bb)
         advance(ob, w, move_dir, d)
     return X, Y

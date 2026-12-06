@@ -146,3 +146,27 @@ Map: `outputs/baseline/v1.4.2/`. (A different v1.4.2, keeping streams by cutting
 
 Also made: GEMN "Fatal" 4.8★ (consistency 0.43 → 0.12) and xi "FREEDOM DiVE↓" 7.2★ (0.26 → 0.14, 1359 objects) / 4.8★ (0.30 → 0.11), no vocals.
 
+
+## v1.4.3 (whole streams, turn after distance, slider bends)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.4.3)"
+
+Map: `outputs/baseline/v1.4.3/`.
+
+| | v1.4.2 | v1.4.3 |
+|---|---|---|
+| Objects | 592 | 503 (the new model's moves are a bit longer, so the calibration kept fewer notes) |
+| Stars (target 4.5) | 4.51 (spacing x1.18) | 4.51 (spacing x1.34) |
+| Spacing consistency (human ~0.14) | 0.15 | 0.07 |
+| Move at 1/2 beat / 1 beat (median px) | 113 / 164 | 130 / 216 |
+| Turns over 120° | 0.26 | 0.29 |
+| Slider bend, median (human ~7°) | | 14° |
+| Playfield / time overlaps / off grid | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Also made: GEMN "Fatal" 4.8★ (343 objects, consistency 0.10, 28% of stream moves stacked) and xi "FREEDOM DiVE↓" 7.2★, no vocals (1359 objects, 7.32★; 73% single notes, 5% doubles, 10% in 3-4 note bursts, longest stream 23, 16% of stream moves stacked; v1.4.2: 29% / 31% / 25%, longest 11, 32% stacked).
+
+New baseline song from v1.4.3: RADWIMPS "Zenzenzense (Movie Version)" 4.5★ (`outputs/baseline/v1.4.3/`, seed 0). Tempo detection finds 142.4 BPM, but the song is 190 (a 3:4 error, which v1.5's tempo work should fix): 452 objects with 40% on odd 1/4 ticks, 4.43★. With `--bpm 190`: 286 objects, 4% on odd 1/4 ticks, 4.48★. Both maps are kept.
+
+From then on Zenzenzense is made at 5.5★ with `--bpm 190` (the user's play-test: 142.4 sounds off-beat, 190 right): 388 objects, 5% on odd 1/4 ticks, 5.45★. Both 190 BPM maps have no notes from about 0:43 to 1:03, where the song's beat drifts off the fixed grid (docs/ROADMAP.md, v1.5).
+
+    python scripts/generate.py "RADWIMPS - Zenzenzense (Movie Version).mp3" --artist RADWIMPS --title "Zenzenzense (Movie Version)" --stars 5.5 --seed 0 --bpm 190 --diff-name "fwemu's 5.5* (v1.4.3, 190 BPM)"

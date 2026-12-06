@@ -263,6 +263,8 @@ DENSITY_THRESHOLD = 0.8
 # F1 (0.737 vs 0.736).
 QUARTER_THRESHOLD = 0.65
 MAX_SLIDE_BEATS = 1.0   # ranked 3.5-5.5 star maps: 1-3% of slides are longer
+MAX_RUN_SHARE = 0.25    # v1.4.3: when notes are cut, runs of 3+ keep at most 25% of them
+                        # (ranked 7* maps at 200-245 BPM: median 19%)
 SHORT_END_MIN = 0.2     # end probability a 1/4-beat slider needs when shortened to fit
 # Slider share per map: the 10th-90th percentile of ranked 3.5-5.5 star maps
 # (958 maps, median 0.46). The model's own share swings past both ends on
@@ -281,9 +283,58 @@ def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
     p4 = probs.start[::3]
     thr = np.where(np.arange(len(p4)) % 2 == 1, QUARTER_THRESHOLD, DENSITY_THRESHOLD)
     score = p4 / thr      # >= 1: a note; ranked by score when a count is set
-    ticks = pick_starts(score, threshold=None if count else 1.0, count=count, min_gap=1)
+    base = pick_starts(score, threshold=1.0, min_gap=1)
+    if count is not None and count < len(base):
+        ticks = thin_rhythm(base, score, count)
+    else:
+        ticks = pick_starts(score, threshold=None if count else 1.0, count=count, min_gap=1)
     return [Note(tick=int(q), time=float(probs.time_ms[3 * q]), strength=float(2 * p4[q]),
                  nc_prob=float(probs.new_combo[3 * q])) for q in ticks]
+
+
+def thin_rhythm(ticks: np.ndarray, score: np.ndarray, count: int) -> np.ndarray:
+    """Keep about `count` of the 1/4-grid ticks by simplifying whole patterns,
+    the way mappers make an easier difficulty (v1.4.3):
+      - a run of 3+ notes 1/4 beat apart is halved: its in-between notes
+        go and the rest become 1/2-beat notes (or it stays whole)
+      - a double (two notes 1/4 apart) loses its weaker note
+      - a single note is dropped
+    The pattern whose removed notes are least likely goes first, except that
+    runs of 3+ may hold at most MAX_RUN_SHARE of the notes: past that the
+    weakest run is halved. (At high BPM streams cost far more stars than
+    single notes, so without the limit the cut drops single notes until
+    little but streams is left.) Removing the least likely notes one by one
+    (v1.4-v1.4.2) punched holes in streams: FREEDOM DiVE 7.2* had 31% of
+    its notes in doubles and 25% in 3-4 note bursts (ranked 7* maps at
+    200-245 BPM: 2% and 9%)."""
+    alive = sorted(int(t) for t in ticks)
+    while len(alive) > count:
+        best = best_run = None
+        in_runs = 0
+        i = 0
+        while i < len(alive):          # walk the runs of consecutive ticks
+            j = i
+            while j + 1 < len(alive) and alive[j + 1] - alive[j] == 1:
+                j += 1
+            run = alive[i:j + 1]
+            if len(run) == 1:
+                drop = run
+            elif len(run) == 2:
+                drop = [min(run, key=lambda t: score[t])]
+            else:
+                drop = [t for t in run if t % 2 == 1] or run[1::2]
+                in_runs += len(run)
+            value = float(np.mean(score[drop]))
+            if best is None or value < best[0]:
+                best = (value, drop)
+            if len(run) >= 3 and (best_run is None or value < best_run[0]):
+                best_run = (value, drop)
+            i = j + 1
+        if best_run is not None and in_runs > MAX_RUN_SHARE * len(alive):
+            best = best_run
+        gone = set(best[1])
+        alive = [t for t in alive if t not in gone]
+    return np.array(alive, dtype=np.int64)
 
 
 def _in_stream(notes: list[Note], i: int) -> bool:

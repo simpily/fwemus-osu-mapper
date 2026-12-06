@@ -108,20 +108,28 @@ def placement_stats(bm: Beatmap) -> dict:
                      equal spacing
       slider_turn    median |angle| between the move into a slider and the
                      direction its body leaves (degrees)
+      slider_bend    median |bend| of slider bodies, end direction minus
+                     head direction (degrees; v1.4.3)
+      after_slider_turn  mean |turn| of the move after a slider's end
+                     (degrees; v1.4.3: does the slider lead into the next note)
     Stacks (moves under 8 px) count for distances but not turns.
     """
     from .placement import STACK_PX, Walk, advance, move_targets, objects_from_beatmap, wrap
 
     objs = objects_from_beatmap(bm)
-    w, dists, gaps, turns, sl = Walk(), [], [], [], []
+    w, dists, gaps, turns, sl, bends, after = Walk(), [], [], [], [], [], []
     for ob in objs:
         if ob.first:
             w = Walk(x=w.x, y=w.y, heading=w.heading)
         heading = w.heading
-        _, _, _, move_dir, d = move_targets(ob, w)
+        _, _, _, move_dir, d, _ = move_targets(ob, w)
         dists.append(d); gaps.append(ob.gap if not ob.first else np.nan)
         if d >= STACK_PX and not ob.first:
             turns.append(abs(math.degrees(wrap(move_dir - heading))))
+            if w.last_kind == 2:
+                after.append(turns[-1])
+        if ob.kind == 2 and ob.body >= 10:
+            bends.append(abs(math.degrees(ob.bend)))
         if ob.kind == 2 and ob.body >= 10 and d >= STACK_PX:
             sl.append(abs(math.degrees(wrap(ob.head_dir - move_dir))))
         advance(ob, w, move_dir, d)
@@ -141,6 +149,8 @@ def placement_stats(bm: Beatmap) -> dict:
                 rel.append(abs(d[i] - d[i - 1]) / ((d[i] + d[i - 1]) / 2))
     out["spacing_consistency"] = float(np.median(rel)) if rel else float("nan")
     out["slider_turn"] = float(np.median(sl)) if sl else float("nan")
+    out["slider_bend"] = float(np.median(bends)) if bends else float("nan")
+    out["after_slider_turn"] = float(np.mean(after)) if after else float("nan")
     return out
 
 

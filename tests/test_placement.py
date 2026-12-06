@@ -134,3 +134,95 @@ def test_same_rhythm():
             Obj(time=4, kind=1, gap=0.25, gap_start=0.25, gap_next=0.25),
             Obj(time=5, kind=1, gap=0.25, gap_start=0.25, gap_next=99)]
     assert [same_rhythm(objs, i) for i in range(6)] == [False, False, True, False, False, False]
+
+
+# v1.4.3 -------------------------------------------------------------------
+
+def test_bend_target_for_curved_sliders():
+    from osu_mapper.placement import move_targets, objects_from_beatmap  # noqa: F401
+    arc = slider(0, 0, "P", [(50, 50), (100, 0)], math.pi * 50)       # half circle
+    path = slider_path(arc, steps=256)
+    bend = wrap(direction_along(path, from_end=True) - direction_along(path))
+    assert abs(bend) > 2.5                   # about a half turn (end segments average a little)
+    line = slider(0, 0, "L", [(100, 0)], 100)
+    path = slider_path(line, steps=64)
+    assert abs(wrap(direction_along(path, from_end=True) - direction_along(path))) < 1e-6
+
+
+def test_turn_depends_on_distance_and_bend_head():
+    from osu_mapper.placement_model import PlacementConfig
+    torch.manual_seed(0)
+    m = PlacementModel(PlacementConfig(film=True, turn_on_dist=True, bend=True))
+    x = torch.randn(2, 10, N_FEATURES)
+    out, _ = m(x)
+    assert "turn" not in out and out["bend"].shape == (2, 10, N_ANGLE)
+    y = torch.randint(0, N_ANGLE, (2, 10, 4))
+    y[..., 3][:, :3] = -1
+    out, _ = m(x, dist_bin=y[..., 0])
+    loss, parts = placement_loss(out, y, torch.ones(2, 10, dtype=torch.bool))
+    loss.backward()
+    assert set(parts) == {"dist", "turn", "slider", "bend"}
+    m.eval()
+    with torch.no_grad():
+        o, _ = m(x[:1, :1])
+        near = m.turn_logits(o["hidden"], torch.tensor([[2]]))
+        far = m.turn_logits(o["hidden"], torch.tensor([[30]]))
+        assert near.shape == (1, 1, N_ANGLE) and not torch.allclose(near, far)
+        pad = m.turn_logits(o["hidden"], torch.tensor([[-1]]))   # padding is safe
+        assert torch.isfinite(pad).all()
+
+
+def test_slider_shape_from_bend():
+    from osu_mapper.placement_infer import MAX_BEND, slider_shape
+    rng = np.random.default_rng(0)
+    assert slider_shape(80, 0.05, rng) == ("arc", 0.0)              # short, no bend: straight
+    shapes = {slider_shape(200, 0.05, rng)[0] for _ in range(50)}
+    assert shapes == {"arc", "wave"}                                # long: straight or S-curve
+    assert slider_shape(200, 1.2, rng) == ("arc", 1.2)
+    assert slider_shape(200, -3.0, rng) == ("arc", -MAX_BEND)
+
+
+def test_in_run():
+    from osu_mapper.placement_infer import in_run
+    gaps = [99, 1, 0.25, 1, 0.25, 0.25, 0.25, 1]      # a double, then a 4-note run
+    objs = [Obj(time=k, kind=1, gap=g, gap_start=g, gap_next=1, first=k == 0)
+            for k, g in enumerate(gaps)]
+    assert [in_run(objs, i) for i in range(len(objs))] == \
+        [False, False, False, False, True, True, True, False]
+
+
+def test_thin_rhythm_halves_runs_without_holes():
+    import osu_mapper.generate as G
+    score = np.full(200, 2.0)
+    singles = list(range(40, 200, 4))           # 40 single notes, under the run-share limit
+    score[[40, 48]] = 1.5                       # two of them weak
+    ticks = np.array(list(range(8, 16)) + singles)
+    kept = G.thin_rhythm(ticks, score, len(ticks) - 2)
+    assert 40 not in kept and 48 not in kept    # the weakest pattern goes first
+    assert set(range(8, 16)) <= set(kept)
+    score[8:16] = 1.0                           # now the stream is the weakest
+    kept = G.thin_rhythm(ticks, score, len(ticks) - 2)
+    # halved as a whole (a 1/2-beat run), never punched with holes
+    assert [t for t in kept if t < 16] == [8, 10, 12, 14]
+
+
+def test_thin_rhythm_limits_run_share():
+    import osu_mapper.generate as G
+    score = np.full(200, 1.0)
+    ticks = []
+    for s in range(0, 160, 20):                 # eight 8-note streams
+        ticks += list(range(s, s + 8))
+        score[s:s + 8] = 3.0                    # streams look likelier than the singles
+        ticks += [s + 12, s + 16]
+    ticks = np.array(sorted(ticks))
+    kept = G.thin_rhythm(ticks, score, 60)
+    # streams look likelier, yet they are halved (past the share limit)
+    # rather than every single note being dropped
+    assert len(kept) == 60 and sum(t % 20 in (12, 16) for t in kept) == 16
+
+
+def test_stream_stack_cap_follows_stars():
+    from osu_mapper.placement_infer import stream_stack_max
+    caps = [stream_stack_max(s) for s in (2.0, 4.0, 4.75, 6.0, 7.2, 9.0)]
+    assert caps[0] == caps[1] == 1.0 and caps[-1] == 0.18
+    assert all(a >= b for a, b in zip(caps, caps[1:]))

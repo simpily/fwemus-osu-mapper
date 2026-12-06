@@ -34,6 +34,27 @@ TEMPERATURE = 0.85
 # distance's own bin copies it exactly.
 SAME_PULL = 2.0   # val: consistency 0.12 (human 0.14; 5 gives 0.09, 15 gives 0.06)
 SAME_WIDTH = 0.12
+# v1.4.3: the stack chance inside runs of 3+ 1/4 notes is capped by stars.
+# Ranked maps at 140-250 BPM stack (median share of run moves): under 4*
+# 100%, 4-5.5* 43%, 5.5-6.5* 25%, 6.5-8* 14%. FREEDOM DiVE 7.2* (v1.4.2)
+# stacked 32%, which made its streams choppy.
+STREAM_STACK_STARS = (4.0, 4.75, 6.0, 7.25)
+STREAM_STACK_MAX = (1.0, 0.45, 0.25, 0.18)
+STREAM_STACK_FLOOR = 0.5   # and at least half that: unstacked runs cost stars,
+                           # and the star calibration then cuts notes
+# v1.4.3: a slider's shape comes from the model's bend (exit direction minus
+# head direction). Under STRAIGHT_BEND it is a straight line or, if long, an
+# S-curve (which leaves and arrives the same way); above, an arc that turns
+# by the bend, capped at MAX_BEND.
+STRAIGHT_BEND = 0.1
+BEND_TEMPERATURE = 1.0   # the model's own odds: 0.85 favoured straight lines
+WAVE_SHARE = 0.5      # of long (WAVE_MIN px+) low-bend sliders; v1.3's mix
+WAVE_MIN = 120
+MAX_BEND = 2.5
+# a move is redrawn if it lands within OVERLAP_R circle radii of a note
+# from the last OVERLAP_MS (not the one just before it)
+OVERLAP_MS = 2000
+OVERLAP_R = 1.6
 _CENTRES = np.array([dist_from_bin(b, 0.5) for b in range(len(DIST_EDGES))])
 
 
@@ -82,6 +103,23 @@ def note_objects(notes) -> list[Obj]:
     return out
 
 
+def in_stream(objs: list[Obj], i: int) -> bool:
+    """A circle 1/4 beat (or less) after a circle."""
+    return (i > 0 and objs[i].kind == CIRCLE and objs[i - 1].kind == CIRCLE
+            and not objs[i].first and objs[i].gap_start <= 0.25)
+
+
+def in_run(objs: list[Obj], i: int) -> bool:
+    """Inside a run of 3+ notes 1/4 beat apart (not a double, which mappers
+    stack about half the time)."""
+    return in_stream(objs, i) and ((i + 1 < len(objs) and in_stream(objs, i + 1))
+                                   or in_stream(objs, i - 1))
+
+
+def stream_stack_max(stars: float) -> float:
+    return float(np.interp(stars, STREAM_STACK_STARS, STREAM_STACK_MAX))
+
+
 def same_rhythm(objs: list[Obj], i: int) -> bool:
     """The move into note i has the same gap (1/2 beat or more) as the move
     before it."""
@@ -97,8 +135,17 @@ def _pull(logits: torch.Tensor, prev: float) -> torch.Tensor:
     return logits + TEMPERATURE * torch.from_numpy(np.log1p(SAME_PULL * k)).to(logits.dtype)
 
 
-def _sample(logits: torch.Tensor, rng: np.random.Generator) -> int:
-    p = torch.softmax(logits / TEMPERATURE, -1).double().numpy()
+def slider_shape(length: float, bend: float, rng: np.random.Generator) -> tuple[str, float]:
+    """(shape, bend) for _slider_path from the model's drawn bend."""
+    if abs(bend) < STRAIGHT_BEND:
+        if length >= WAVE_MIN and rng.random() < WAVE_SHARE:
+            return "wave", rng.choice([-1, 1]) * rng.uniform(0.6, 1.0)
+        return "arc", 0.0
+    return "arc", float(np.clip(bend, -MAX_BEND, MAX_BEND))
+
+
+def _sample(logits: torch.Tensor, rng: np.random.Generator, temperature: Optional[float] = None) -> int:
+    p = torch.softmax(logits / (temperature or TEMPERATURE), -1).double().numpy()
     return int(rng.choice(len(p), p=p / p.sum()))
 
 
@@ -125,7 +172,15 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
             w = Walk(x=w.x, y=w.y, heading=w.heading)
         x = torch.from_numpy(features(ob, w, cond))[None, None]
         out, state = model(x, state)
-        lg = {k: v[0, 0] for k, v in out.items()}
+        lg = {k: v[0, 0] for k, v in out.items() if k != "hidden"}
+        turn_cache: dict = {}
+
+        def turn_lg(b: int) -> torch.Tensor:   # v1.4.3: the turn knows the distance
+            if "turn" in lg:
+                return lg["turn"]
+            if b not in turn_cache:
+                turn_cache[b] = model.turn_logits(out["hidden"], torch.tensor([[b]]))[0, 0]
+            return turn_cache[b]
         length = n.slider_beats * px_per_beat
         placed = None
         # stack or not is decided once; retries only redraw real moves, so
@@ -133,6 +188,9 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
         # (at the model's own odds: temperature would push the yes/no choice
         # towards whichever is likelier, e.g. 76% stacked 1/4 notes in Fatal)
         p_stack = float(torch.softmax(lg["dist"], -1)[0])
+        if in_run(objs, i):
+            cap = stream_stack_max(st.stars)
+            p_stack = min(max(p_stack, STREAM_STACK_FLOOR * cap), cap)
         stack = i > 0 and not ob.first and rng.random() < p_stack
         far = lg["dist"].clone()
         far[0] = -1e9
@@ -141,20 +199,21 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
                 and same_rhythm(objs, i):
             prev = w.last_dist
             far = _pull(far, prev)
+        first_head = None
         for k in range(MAX_TRIES):
             # a drawn distance gets TURN_TRIES directions before it is redrawn:
             # redrawing at once would favour short moves (long ones hit walls)
             if k % TURN_TRIES == 0:
                 if stack:
-                    d = 0.0
+                    d, db = 0.0, 0
                 else:
-                    b = _sample(far, rng)
-                    d = (prev if prev is not None and b == dist_bin(prev)
-                         else dist_from_bin(b, rng.random())) * spacing_scale
+                    db = _sample(far, rng)
+                    d = (prev if prev is not None and db == dist_bin(prev)
+                         else dist_from_bin(db, rng.random())) * spacing_scale
             if ob.first and i > 0:
                 turn = rng.uniform(-math.pi, math.pi)
             else:
-                turn = 0.0 if stack else angle_from_bin(_sample(lg["turn"], rng), rng.random())
+                turn = 0.0 if stack else angle_from_bin(_sample(turn_lg(db), rng), rng.random())
             move_dir = w.heading + turn
             if k == 0:
                 first_draw = (d, turn)
@@ -163,12 +222,18 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
                 p = (PLAY_W / 2 + rng.uniform(-80, 80), PLAY_H / 2 + rng.uniform(-60, 60))
             if not _inside(p):
                 continue
-            if not stack and any(n.time - t < 2000 and math.dist(p, (rx, ry)) < 1.6 * radius
+            if not stack and any(n.time - t < OVERLAP_MS and math.dist(p, (rx, ry)) < OVERLAP_R * radius
                                  for t, rx, ry in recent[:-1]):
                 continue
             if n.slider_beats:
                 head = move_dir + angle_from_bin(_sample(lg["slider"], rng), rng.random())
-                shape, bend = _slider_style(length, rng, True)
+                if first_head is None:
+                    first_head = wrap(head - move_dir)
+                if "bend" in lg:
+                    shape, bend = slider_shape(
+                        length, angle_from_bin(_sample(lg["bend"], rng, BEND_TEMPERATURE), rng.random()), rng)
+                else:
+                    shape, bend = _slider_style(length, rng, True)
                 if shape == "wave":   # its first tangent leans off the chord: aim the tangent
                     head -= math.atan2(0.22 * bend, 1 / 3)
                 fit = None
@@ -200,7 +265,8 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
         if trace is not None and i > 0 and not ob.first:
             trace.append({"gap": ob.gap, "kind": ob.kind, "prev_slider": w.last_kind == SLIDER, "stack": stack, "first_d": first_draw[0],
                           "first_turn": first_draw[1], "d": placed[2],
-                          "turn": wrap(placed[1] - w.heading)})
+                          "turn": wrap(placed[1] - w.heading), "tries": k + 1,
+                          "first_head": first_head})
         p, move_dir, d, fit = placed
         n.pos = p
         ob.x, ob.y = p

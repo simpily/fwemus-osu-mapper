@@ -37,10 +37,14 @@ def sequences(z, split: str, length: int, stride: int, stars=(0.0, 99.0)):
         for s in range(a, max(b - length // 4, a + 1), stride):
             e = min(s + length, b)
             x = np.zeros((length, X.shape[1]), np.float32); x[:e - s] = X[s:e]
-            y = np.full((length, 3), -1, np.int64); y[:e - s] = Y[s:e]
+            y = np.full((length, Y.shape[1]), -1, np.int64); y[:e - s] = Y[s:e]
             m = np.zeros(length, bool); m[:e - s] = True
             xs.append(x); ys.append(y); ms.append(m)
     return torch.from_numpy(np.stack(xs)), torch.from_numpy(np.stack(ys)), torch.from_numpy(np.stack(ms))
+
+
+def val_score(v: dict) -> float:
+    return v["dist"] + v["turn"] + 0.5 * v["slider"] + 0.5 * v.get("bend", 0.0)
 
 
 def main() -> None:
@@ -55,6 +59,10 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-film", dest="film", action="store_false",
                     help="v1.4's model: conditions only as inputs (v1.4.1 default: FiLM + start state)")
+    ap.add_argument("--no-turn-on-dist", dest="turn_on_dist", action="store_false",
+                    help="v1.4.2's turn head: turn drawn without knowing the distance")
+    ap.add_argument("--no-bend", dest="bend", action="store_false",
+                    help="no slider-bend head (v1.4.2)")
     ap.add_argument("--init", help="start from models/placement/<init>/best.pt (fine-tune)")
     ap.add_argument("--stars", type=float, nargs=2, default=(0.0, 99.0), metavar=("LO", "HI"),
                     help="train and validate only on difficulties in [LO, HI) stars")
@@ -70,7 +78,7 @@ def main() -> None:
         model.load_state_dict(state["model"])
         model = model.to(args.device)
     else:
-        model = PlacementModel(PlacementConfig(film=args.film)).to(args.device)
+        model = PlacementModel(PlacementConfig(film=args.film, turn_on_dist=args.turn_on_dist, bend=args.bend)).to(args.device)
     out = MODELS / args.name
     out.mkdir(parents=True, exist_ok=True)
 
@@ -83,14 +91,14 @@ def main() -> None:
 
     def run_val():
         model.eval()
-        tot = {"dist": 0.0, "turn": 0.0, "slider": 0.0}; n = 0
+        tot = {}; n = 0
         with torch.no_grad():
             for i in range(0, len(va[0]), 128):
                 x, y, m = (t[i:i + 128].to(args.device) for t in va)
-                o, _ = model(x)
+                o, _ = model(x, dist_bin=y[..., 0])
                 _, parts = placement_loss(o, y, m, smoothing=0.0)
-                for k in tot:
-                    tot[k] += parts[k] * len(x)
+                for k, v in parts.items():
+                    tot[k] = tot.get(k, 0.0) + float(v) * len(x)
                 n += len(x)
         model.train()
         return {k: v / n for k, v in tot.items()}
@@ -98,7 +106,7 @@ def main() -> None:
     history, best, bad, step = [], 9e9, 0, 0
     if args.init:   # the starting model on this band is the bar to beat
         v = run_val()
-        best = v["dist"] + v["turn"] + 0.5 * v["slider"]
+        best = val_score(v)
         torch.save({"model": model.state_dict(), "config": model.cfg.to_dict(), "epoch": 0,
                     "val": v}, out / "best.pt")
         print(f"start ({args.init}): val {best:.3f}", flush=True)
@@ -111,7 +119,7 @@ def main() -> None:
             for i in range(0, len(perm), args.batch):
                 j = perm[i:i + args.batch]
                 x, y, m = (t[j].to(args.device) for t in tr)
-                o, _ = model(x)
+                o, _ = model(x, dist_bin=y[..., 0])
                 loss, parts = placement_loss(o, y, m)
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -123,7 +131,7 @@ def main() -> None:
                                 + (f", best val {best:.3f}" if best < 9e9 else ""),
                                 (time.time() - t0) / step)
             v = run_val()
-            val = v["dist"] + v["turn"] + 0.5 * v["slider"]
+            val = val_score(v)
             history.append({"epoch": epoch, "train_loss": float(np.mean(losses)), "val": val,
                             **{f"val_{k}": x for k, x in v.items()}, "minutes": (time.time() - t0) / 60})
             pd.DataFrame(history).to_csv(out / "history.csv", index=False)
@@ -135,7 +143,8 @@ def main() -> None:
             else:
                 bad += 1
             print(f"epoch {epoch}: train {np.mean(losses):.3f}, val {val:.3f} (dist {v['dist']:.3f}, "
-                  f"turn {v['turn']:.3f}, slider {v['slider']:.3f}){'  *best*' if improved else ''} "
+                  f"turn {v['turn']:.3f}, slider {v['slider']:.3f}"
+                  + (f", bend {v['bend']:.3f}" if "bend" in v else "") + f"){'  *best*' if improved else ''} "
                   f"[{(time.time() - t0) / 60:.1f} min]", flush=True)
             if bad >= args.patience:
                 print("no improvement: stopping", flush=True)

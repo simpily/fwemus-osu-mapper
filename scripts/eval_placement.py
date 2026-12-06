@@ -35,7 +35,7 @@ from osu_mapper.placement_infer import load_placement_model, place_with_model
 ROOT = Path(__file__).resolve().parents[1]
 PROCESSED = ROOT / "data" / "processed"
 KEYS = ("move_quarter", "move_half", "move_beat", "turn_sharp", "turn_straight", "turn_mean",
-        "spacing_consistency", "slider_turn", "out_of_field", "close_overlaps")
+        "spacing_consistency", "slider_turn", "slider_bend", "after_slider_turn", "out_of_field", "close_overlaps")
 
 
 def human_notes(bm: Beatmap):

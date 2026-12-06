@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement, v1.4.2 = even spacing for repeated rhythms (v1.4.x for further placement follow-ups), v1.5 = tempo and fast-song rhythm (planned, several sessions). (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement, v1.4.2 = even spacing for repeated rhythms, v1.4.3 = whole streams, turns drawn after the distance, slider bends from the model (v1.4.x for further placement follow-ups), v1.5 = tempo and fast-song rhythm (planned, several sessions). (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -176,6 +176,34 @@ Option 1 only changed the <4★ model: for the other bands no fine-tuned epoch b
 
 Step 11's "half-beat spacing within 10% of human per band" is met in 2 of 5 bands (under 3★ 17% wide, 4-6★ 11-12% short). Fatal over 5 seeds: consistency 0.30 → 0.09, close overlaps 59 → 55; its stacked 1/4 doubles vary 13-78% from seed to seed with or without the pull (human ~55%). The play-test maps keep more notes where even spacing is easier to aim (One Last Kiss 515 → 592, FREEDOM DiVE 7.2★ 1155 → 1359, longest run 8 → 11).
 
+**v1.4.3 (2026-12-06): whole streams, turn after distance, slider bends.** Play-test of v1.4.2: FREEDOM DiVE 7.2★'s streams felt "too short and choppy". Three changes:
+
+1. *Streams.* When the star calibration cuts notes it used to drop the least likely notes one by one, punching holes in streams: FREEDOM DiVE 7.2★ had 31% of its objects in doubles and 25% in 3-4 note bursts (ranked 7★ maps at 200-245 BPM: 2% and 9%), and stacked 32% of its stream moves (ranked 18%). `generate.thin_rhythm` now cuts whole patterns, like a mapper making an easier difficulty: a run of 3+ 1/4 notes is halved into 1/2-beat notes, a double loses its weaker note, a single goes; runs of 3+ may hold at most 25% of the notes (`MAX_RUN_SHARE`; ranked median 19%), past which the weakest run is halved first. Inside runs the stack chance is held near ranked maps by star rating (`placement_infer.STREAM_STACK_MAX`: under 4★ free, 4.75★ 45%, 6★ 25%, 7.25★ 18%; at least half that). `scripts/stream_runs.py` measures run lengths for any `.osu` or for ranked maps (`--human`).
+2. *Turn after distance.* The turn head now sees the drawn distance bin (`PlacementConfig.turn_on_dist`): a short move can double back, a long one keeps going. Val turn loss 2.81 → 2.76.
+3. *Slider bends.* A new head predicts each slider's bend (end direction minus head direction). Generation draws it at temperature 1 (0.85 favoured straight lines): under 0.1 rad a straight line or, if 120 px+, an S-curve; otherwise an arc that turns by that much (capped at 2.5 rad). v1.3's random shape mix is still used for models without the head.
+
+| FREEDOM DiVE 7.2★, share of objects by run length | single | double | 3-4 | 5-8 | 9-16 | 17+ | stacked in runs |
+|---|---|---|---|---|---|---|---|
+| ranked 7★, 200-245 BPM | 67% | 2% | 9% | 6% | 4% | 0% | 18% |
+| v1.4.2 | 29% | 31% | 25% | 13% | 2% | 0% | 32% |
+| v1.4.3 | 73% | 5% | 10% | 6% | 4% | 3% | 16% |
+
+Test difficulties (human rhythm, temperature 0.85, no star calibration):
+
+| | human | v1.4.2 | v1.4.3 |
+|---|---|---|---|
+| spacing consistency | 0.15 | 0.13 | 0.14 |
+| turns over 120° | 0.20 | 0.21 | 0.20 |
+| turn mean (°) | 70 | 74 | 73 |
+| slider direction vs move (°) | 69 | 82 | 78 |
+| slider bend, median (°) | 7.6 | 0.8 | 8.6 |
+| turn after a slider, mean (°) | 56 | 71 | 69 |
+| 1/2-beat move by band <3 / 3-4 / 4-5 / 5-6 / 6+ (px) | 50 / 92 / 142 / 168 / 182 | 59 / 91 / 131 / 146 / 175 | 65 / 94 / 135 / 150 / 171 |
+
+Health check (`scripts/eval_v1.py --rhythm model`, 94 test difficulties, detected timing): rhythm F1 0.69 (v1.4.1 0.70; better than v1 on 89 of 94, was 94: the cut now removes whole patterns rather than the least likely notes), objects per beat 1.10 (human 1.16), stars within 0.15 on 100% (median error 0.06), no playfield, time-overlap or off-grid errors.
+
+Still open: with human context the model's slider directions and turns match humans exactly (median 65° both), but in generation 45% of moves are redrawn (walls, overlaps), and the survivors lean sideways. The overlap rule (no note within 1.6 radii of one from the last 2 s) is far stricter than ranked maps (about 6× fewer close overlaps); loosening it to 1 radius / 1 s brings slider directions and spacing closer but makes turns sharper (val mean 75° vs human 65°), so it is unchanged (`placement_infer.OVERLAP_MS`, `OVERLAP_R`). Fatal 4.8★ varies a lot by seed (consistency 0.10-0.37 over seeds 0-3); seeds 0-2 lose 60 of 403 notes because at the x0.8 spacing floor the map is a little over 4.8★.
+
 ### Step 12: Slider shapes and combos (small)
 
 - Slider shapes stay rule-based in v1.x (straight and gentle arcs), but the slider's direction and bend come from the placement model's turn. *(v1.4: direction from the model; shape and bend still drawn by the v1.3 rules.)*
@@ -199,7 +227,7 @@ What the checks found (`scripts/fit_quarter_threshold.py`, human-map timing, 859
 - FREEDOM DiVE (222 BPM, read correctly) is not a timing problem: the model maps it at 568 notes/min with 37% on in-between 1/4 ticks at 7★ (ranked 7★ maps at 200-245 BPM: median 335/min). Its stream-heavy ranked maps are around 8★; 7.2★ with real jumps can't hold all its streams. 7★+ is also outside the rhythm model's training range (2-7★).
 
 Parts:
-1. **Tempo octave** (half / as is / double): a small classifier trained on the ~550 ranked songs' human BPM (onset density per beat, kick-drum periodicity at each candidate tempo). Goal: right BPM on 95% of held-out songs (now 84%). Letting the rhythm model's confidence choose was already rejected (step 10).
+1. **Tempo octave** (half / as is / double): a small classifier trained on the ~550 ranked songs' human BPM (onset density per beat, kick-drum periodicity at each candidate tempo). Goal: right BPM on 95% of held-out songs (now 84%). Letting the rhythm model's confidence choose was already rejected (step 10). Also consider 3:4 and 4:3 candidates: RADWIMPS "Zenzenzense" (190 BPM) is detected as 142.4 (grid sharpness 1.89), which puts 40% of its notes on odd 1/4 ticks; with `--bpm 190` it is 4%. Its beat also drifts: the best 190 BPM offset holds within about 20 ms for most of the song but slides about a quarter beat between 40 and 60 s, so on one fixed grid the rhythm model is never confident there (max 0.55 against a 0.8 threshold) and the map has a gap of 16-20 s from about 0:43 to 1:03. Fix with several timing points: follow the beat phase section by section (with step 13's beat phase).
 2. **Beat phase** (step 13, merged here): on-beat vs half a beat out, same kind of classifier.
 3. **More fast maps (option D):** download ranked maps at 200+ BPM (now 95 training difficulties at 200-240 BPM, 30 over 240, none over 7★), run vocal separation (~15 s a song), rebuild the dataset.
 4. **Weight fast maps in training (option B):** sample 200+ BPM maps more often and widen the training range to 8★.
