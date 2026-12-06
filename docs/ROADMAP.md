@@ -252,9 +252,13 @@ Parts:
 3. **More fast maps (option D):** download ranked maps at 200+ BPM (now 95 training difficulties at 200-240 BPM, 30 over 240, none over 7★), run vocal separation (~15 s a song), rebuild the dataset.
 4. **Weight fast maps in training (option B):** sample 200+ BPM maps more often and widen the training range to 8★.
 5. **Stronger conditioning (option C):** BPM and stars set the rhythm model's start state and scale its layers (FiLM), as the placement model does since v1.4.1.
-6. Retrain the rhythm model (~1.5 h), re-run `scripts/eval_v1.py --rhythm model` (F1, stars, 1/4 share and streams per BPM band), remake the baseline maps and play-test (One Last Kiss will move to 112 BPM; its v1.2 112 BPM version felt "too boring", since then slider speed and spacing limits have changed).
+6. **Rhythm holes (from the v1.4.5 play-test):** short pauses (0.9-2.5 beats) in otherwise steady rhythm feel choppy. Measured as pauses per minute against ranked maps of the same population (median / top 10%):
+   - *Awkward pauses* (Fatal-like, mid-high BPM, medium stars): 4.8 per minute vs 0.7 / 3.3. All 7 in Fatal come from the rhythm model, whose best score inside the gap is 0.91 of the threshold. Fix: fill holes in steady patterns with the near-threshold note.
+   - *Rest pockets* (FREEDOM DiVE-like, high BPM, high stars): 12.0 per minute vs 0.5 / 4.3. 49 of FD's 51 are notes the model picked that `thin_rhythm` then cut. Fix: the cut must not make a gap longer than about twice its neighbours.
+   - One Last Kiss (0.5 vs 0.5) and Zenzenzense (1.1 vs 0.8) are fine and must stay so. Tune on val, check on test.
+7. Retrain the rhythm model (~1.5 h), re-run `scripts/eval_v1.py --rhythm model` (F1, stars, 1/4 share and streams per BPM band), remake the baseline maps and play-test (One Last Kiss will move to 112 BPM; its v1.2 112 BPM version felt "too boring", since then slider speed and spacing limits have changed).
 
-**Done when:** tempo right on 95% of held-out songs; 1/4 share and stream length per BPM and star band close to human with detected timing; F1 no worse than v1.4.1; the play-test feels better.
+**Done when:** tempo right on 95% of held-out songs; 1/4 share and stream length per BPM and star band close to human with detected timing; F1 no worse than v1.4.1; pauses per minute within the ranked top 10% for every population; the play-test feels better.
 
 ## v1.6 (planned): placement that plans, listens and remembers
 
