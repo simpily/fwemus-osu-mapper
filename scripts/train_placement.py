@@ -28,10 +28,11 @@ DATA = ROOT / "data" / "processed" / "placement.npz"
 MODELS = ROOT / "models" / "placement"
 
 
-def sequences(z, split: str, length: int, stride: int):
+def sequences(z, split: str, length: int, stride: int, stars=(0.0, 99.0)):
     X, Y, off = z["X"], z["Y"], z["offsets"]
     xs, ys, ms = [], [], []
-    for d in np.flatnonzero(z["split"] == split):
+    keep = (z["split"] == split) & (z["stars"] >= stars[0]) & (z["stars"] < stars[1])
+    for d in np.flatnonzero(keep):
         a, b = off[d], off[d + 1]
         for s in range(a, max(b - length // 4, a + 1), stride):
             e = min(s + length, b)
@@ -52,15 +53,27 @@ def main() -> None:
     ap.add_argument("--patience", type=int, default=4)
     ap.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--no-film", dest="film", action="store_false",
+                    help="v1.4's model: conditions only as inputs (v1.4.1 default: FiLM + start state)")
+    ap.add_argument("--init", help="start from models/placement/<init>/best.pt (fine-tune)")
+    ap.add_argument("--stars", type=float, nargs=2, default=(0.0, 99.0), metavar=("LO", "HI"),
+                    help="train and validate only on difficulties in [LO, HI) stars")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
 
     z = np.load(DATA)
-    tr = sequences(z, "train", args.length, args.length // 2)
-    va = sequences(z, "val", args.length, args.length)
-    model = PlacementModel(PlacementConfig()).to(args.device)
+    tr = sequences(z, "train", args.length, args.length // 2, args.stars)
+    va = sequences(z, "val", args.length, args.length, args.stars)
+    if args.init:
+        state = torch.load(MODELS / args.init / "best.pt", map_location="cpu")
+        model = PlacementModel(PlacementConfig(**state["config"]))
+        model.load_state_dict(state["model"])
+        model = model.to(args.device)
+    else:
+        model = PlacementModel(PlacementConfig(film=args.film)).to(args.device)
     out = MODELS / args.name
     out.mkdir(parents=True, exist_ok=True)
+
     steps_per_epoch = math.ceil(len(tr[0]) / args.batch)
     total = steps_per_epoch * args.epochs
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
@@ -83,8 +96,14 @@ def main() -> None:
         return {k: v / n for k, v in tot.items()}
 
     history, best, bad, step = [], 9e9, 0, 0
+    if args.init:   # the starting model on this band is the bar to beat
+        v = run_val()
+        best = v["dist"] + v["turn"] + 0.5 * v["slider"]
+        torch.save({"model": model.state_dict(), "config": model.cfg.to_dict(), "epoch": 0,
+                    "val": v}, out / "best.pt")
+        print(f"start ({args.init}): val {best:.3f}", flush=True)
     t0 = time.time()
-    with Progress(f"train_placement_{args.name}", total=total,
+    with Progress(f"train_placement_{args.name.replace('/', '_')}", total=total,
                   note=f"placement GRU, {count_params(model) / 1e6:.1f}M params") as prog:
         for epoch in range(1, args.epochs + 1):
             perm = torch.randperm(len(tr[0]))

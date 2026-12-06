@@ -65,13 +65,15 @@ def main() -> None:
     ap.add_argument("--split", default="val")
     ap.add_argument("--temperature", type=float, nargs="+", default=[1.0])
     ap.add_argument("--limit", type=int)
-    ap.add_argument("--model", default="main")
+    ap.add_argument("--model", nargs="+", default=["main"], help="one or more placement models")
     args = ap.parse_args()
     idx = pd.read_csv(PROCESSED / "v2_index.csv")
     idx = idx[idx.split == args.split].reset_index(drop=True)
     if args.limit:
         idx = idx.head(args.limit)
-    model = load_placement_model(args.model)
+    models = {m: load_placement_model(m) for m in args.model}
+    tags = [(m, t, ("model" if len(models) == 1 else m.replace("/", "_")) + f"_t{t:g}")
+            for m in models for t in args.temperature]
     rows = []
     for k, r in enumerate(idx.itertuples(), 1):
         with zipfile.ZipFile(ROOT / "data" / "raw" / f"{r.set_id}.osz") as zf:
@@ -83,15 +85,15 @@ def main() -> None:
         for name, v in map_stats(bm).items():
             if name in KEYS:
                 row[f"human_{name}"] = v
-        variants = [("walk", None)] + [(f"model_t{t:g}", t) for t in args.temperature]
-        for name, temp in variants:
+        variants = [("walk", None, None)] + [(tag, t, m) for m, t, tag in tags]
+        for name, temp, mname in variants:
             ns = [replace(n, pos=(0.0, 0.0), curve=[], end_pos=(0.0, 0.0)) for n in notes]
             rng = np.random.default_rng(0)
             if temp is None:
                 place(ns, st, timing, rng, 1.0, varied=True)
             else:
                 pinf.TEMPERATURE = temp
-                s = place_with_model(ns, st, rng, 1.0, model, timing.bpm)
+                s = place_with_model(ns, st, rng, 1.0, models[mname], timing.bpm)
                 row[f"{name}_fallback"] = s["fallback"] / max(len(ns), 1)
             gen = build_beatmap(ns, timing, st, audio_filename="audio", title="", artist="")
             for key, v in map_stats(gen).items():
@@ -102,15 +104,15 @@ def main() -> None:
             print(f"{k}/{len(idx)}", flush=True)
     df = pd.DataFrame(rows)
     df.to_csv(PROCESSED / f"eval_placement_{args.split}.csv", index=False)
-    names = ["human", "walk"] + [f"model_t{t:g}" for t in args.temperature]
+    names = ["human", "walk"] + [tag for _, _, tag in tags]
     lines = [f"Placement on the {args.split} difficulties ({len(df)}), same rhythm as the human map; median",
              f"{'':22s}" + "".join(f"{n:>13s}" for n in names)]
     for key in KEYS:
         lines.append(f"  {key:20s}" + "".join(
             f"{df[f'{n}_{key}'].median():13.2f}" if key not in ("out_of_field", "close_overlaps")
             else f"{df[f'{n}_{key}'].sum():13.0f}" for n in names))
-    for t in args.temperature:
-        lines.append(f"  fallback to rules (t {t:g}): {df[f'model_t{t:g}_fallback'].mean():.1%} of notes")
+    for _, _, tag in tags:
+        lines.append(f"  fallback to rules ({tag}): {df[f'{tag}_fallback'].mean():.1%} of notes")
     lines += ["", "half-beat move (median px) by star band"]
     bands = pd.cut(df.stars, [0, 3, 4, 5, 6, 10])
     lines.append(f"  {'stars':10s}{'n':>4s}" + "".join(f"{n:>13s}" for n in names))

@@ -32,7 +32,7 @@ from osu_mapper.audio import TimingEstimate, estimate_timing, load
 from osu_mapper.generate import CREATOR, MAPPER_NAME, Settings, difficulty_name, generate
 from osu_mapper.osz import extract_audio, write_osz
 
-VERSION = {"model": "v1.4", "rules": "v1"}
+VERSION = {"model": "v1.4.1", "rules": "v1"}
 
 ROOT = Path(__file__).resolve().parents[1]
 

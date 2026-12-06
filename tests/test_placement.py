@@ -84,3 +84,30 @@ def test_model_shapes_and_loss():
             o, s = m(x[:1, t:t + 1], s)
             steps.append(o["turn"])
     assert torch.allclose(full["turn"], torch.cat(steps, 1), atol=1e-5)
+
+
+def test_film_model_steps_match_and_conditions_matter():
+    from osu_mapper.placement_model import PlacementConfig
+    torch.manual_seed(0)
+    m = PlacementModel(PlacementConfig(film=True))
+    for p in m.cond[-1].parameters():          # leave the zero start: make FiLM do something
+        torch.nn.init.normal_(p, std=0.1)
+    m.eval()
+    x = torch.randn(1, 12, N_FEATURES)
+    with torch.no_grad():
+        full, _ = m(x)
+        s, steps = None, []
+        for t in range(12):
+            o, s = m(x[:, t:t + 1], s)
+            steps.append(o["dist"])
+        assert torch.allclose(full["dist"], torch.cat(steps, 1), atol=1e-5)
+        x2 = x.clone()
+        x2[..., 13] += 0.3                         # +3 stars
+        assert not torch.allclose(m(x2)[0]["dist"], full["dist"])
+
+
+def test_banded_placement_picks_by_stars():
+    from osu_mapper.placement import BANDS
+    from osu_mapper.placement_infer import BandedPlacement
+    b = BandedPlacement(list(range(len(BANDS))))
+    assert [b.for_stars(s) for s in (2.0, 4.0, 4.9, 5.5, 7.0, 12.0)] == [0, 1, 1, 2, 3, 3]

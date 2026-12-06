@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model, v1.4.x for its follow-ups). (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement (v1.4.x for further follow-ups). (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -150,6 +150,17 @@ Predict where each object goes, given the rhythm and the previous objects.
 | out of playfield | 3 | 0 | 0 |
 
 By star band the 1/2-beat move is within 10% of human up to 4★ and above 6★, about 20% short at 4-6★ (star calibration widens it in real maps). Human maps stack a 1/4 circle double 55% of the time; the model learned it (Fatal). Play-test (One Last Kiss, Fatal, Freedom Dive 7.2★ and 4.8★): feels better. Still to improve in v1.4.x: spacing a bit less regular than human, slider directions turn a bit too much, 4-6★ jumps short, stream shapes, test-split run of the done-when check.
+
+**v1.4.1 (2026-12-06): star-aware placement.** Play-test question: does a higher-star map play differently from a lower-star one? With the human map as context the v1.4 model's odds already matched humans per band (`scripts/placement_bands.py`: 4-5★ 1/2-beat move 171 vs 176 px, sharp turns 0.33 vs 0.32). But generating from its own placements it drifted to an average style: sharp turns (from the heading) 0.14-0.28 in every band, human 0.04 below 4★ to 0.45 at 4-6★. Two fixes tried, scored on generated val maps as the mean over 5 star bands of the gap to human:
+
+| | 1/2-beat move (log ratio) | sharp turns | spacing consistency |
+|---|---|---|---|
+| v1.3 walk | 0.214 | 0.135 | 0.135 |
+| v1.4 | 0.158 | 0.071 | 0.106 |
+| option 1: v1.4 fine-tuned per band (<4, 4-5, 5-6, 6+) | 0.127 | 0.065 | 0.091 |
+| **option 2: FiLM** (kept) | **0.099** | **0.056** | 0.106 |
+
+Option 1 only changed the <4★ model: for the other bands no fine-tuned epoch beat v1.4 on that band's val maps (12-35 maps each). Option 2 (`--no-film` for v1.4's model) feeds stars, CS, BPM and SV into the GRU's start state and scales/shifts its input and output (FiLM); val loss 6.113 (v1.4 6.122), 13 min. Still off: 3-4★ turns too sharp (0.18 vs 0.06), 4-6★ jumps ~10-15% short, spacing less regular than human. The cause is drift on its own placements, so the next step is training on the model's own context (v1.4.x).
 
 ### Step 12: Slider shapes and combos (small)
 

@@ -89,8 +89,9 @@ A 1.8 M-parameter model (convolution over the audio frames, transformer across 3
     python scripts/train_placement.py --name main     # ~10 min on an M-series GPU
     python scripts/watch_training.py                  # live progress and val-loss chart (any terminal)
     python scripts/eval_placement.py --split val      # human rhythm, model vs v1.3 walk vs human placement
+    python scripts/placement_bands.py main            # per star band: the model's own odds vs human
 
-A 0.96 M-parameter GRU reads the map object by object and predicts the next move's distance, its turn from the last move and, for sliders, which way the slider leaves its head. Notes are sampled from it at temperature 0.85; v1's rules (playfield, overlaps, slider fit) reject bad samples. On the val maps its spacing and turns are close to human (docs/ROADMAP.md, step 11). Models are saved in `models/placement/<name>/` (not committed).
+A GRU (~1 M parameters) reads the map object by object and predicts the next move's distance, its turn from the last move and, for sliders, which way the slider leaves its head. Since v1.4.1 the star rating, CS, BPM and SV also set its start state and scale its layers (FiLM), so higher-star maps keep a higher-star style (`--no-film` trains v1.4's model). Notes are sampled from it at temperature 0.85; v1's rules (playfield, overlaps, slider fit) reject bad samples. On the val maps its spacing and turns are close to human (docs/ROADMAP.md, step 11). Models are saved in `models/placement/<name>/` (not committed).
 
 ## Next
 

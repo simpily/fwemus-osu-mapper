@@ -18,7 +18,7 @@ from typing import Optional
 import numpy as np
 import torch
 
-from .placement import (CIRCLE, SLIDER, STACK_PX, Obj, Walk, advance, angle_from_bin,
+from .placement import (BANDS, CIRCLE, SLIDER, STACK_PX, Obj, Walk, advance, angle_from_bin,
                         dist_from_bin, features, wrap)
 from .placement_model import PlacementConfig, PlacementModel
 
@@ -29,7 +29,22 @@ TURN_TRIES = 6
 TEMPERATURE = 0.85
 
 
-def load_placement_model(name: str = "main") -> PlacementModel:
+class BandedPlacement:
+    """One placement model per star band (v1.4.1): models/placement/<name>/b<k>/."""
+
+    def __init__(self, models: list):
+        self.models = models
+
+    def for_stars(self, stars: float) -> PlacementModel:
+        for (lo, hi), m in zip(BANDS, self.models):
+            if stars < hi:
+                return m
+        return self.models[-1]
+
+
+def load_placement_model(name: str = "main"):
+    if (MODELS / name / "b0" / "best.pt").exists():
+        return BandedPlacement([load_placement_model(f"{name}/b{k}") for k in range(len(BANDS))])
     path = MODELS / name / "best.pt"
     if not path.exists():
         raise FileNotFoundError(f"no placement model at {path}: run scripts/build_placement.py "
@@ -66,12 +81,14 @@ def _sample(logits: torch.Tensor, rng: np.random.Generator) -> int:
 
 @torch.no_grad()
 def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
-                     model: PlacementModel, bpm: float) -> dict:
+                     model: PlacementModel, bpm: float, trace: Optional[list] = None) -> dict:
     """Sets pos / curve / end_pos of every note. Returns counts of how notes
     were placed (model, fallback)."""
     from .generate import (PLAY_H, PLAY_W, _choose, _fit_slider, _gap_factor, _inside,
                            _path_points, _slider_path, _slider_style)
 
+    if hasattr(model, "for_stars"):
+        model = model.for_stars(st.stars)
     radius = 54.4 - 4.48 * st.cs
     px_per_beat = 100.0 * st.slider_multiplier
     cond = np.array([st.stars, st.cs, bpm, st.slider_multiplier], np.float32)
@@ -106,6 +123,8 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
             else:
                 turn = 0.0 if stack else angle_from_bin(_sample(lg["turn"], rng), rng.random())
             move_dir = w.heading + turn
+            if k == 0:
+                first_draw = (d, turn)
             p = (w.x + d * math.cos(move_dir), w.y + d * math.sin(move_dir))
             if i == 0:
                 p = (PLAY_W / 2 + rng.uniform(-80, 80), PLAY_H / 2 + rng.uniform(-60, 60))
@@ -145,6 +164,10 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
             placed = (p, move_dir, d, fit)
         else:
             stats["model"] += 1
+        if trace is not None and i > 0 and not ob.first:
+            trace.append({"gap": ob.gap, "kind": ob.kind, "prev_slider": w.last_kind == SLIDER, "stack": stack, "first_d": first_draw[0],
+                          "first_turn": first_draw[1], "d": placed[2],
+                          "turn": wrap(placed[1] - w.heading)})
         p, move_dir, d, fit = placed
         n.pos = p
         ob.x, ob.y = p

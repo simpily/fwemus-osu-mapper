@@ -29,6 +29,8 @@ N_DIST = len(DIST_EDGES)            # last bin: 640+
 N_ANGLE = 36                        # 10 degree bins over -180..180
 PLAY_W, PLAY_H = 512.0, 384.0
 N_FEATURES = 26
+# v1.4.1: star bands for per-band models and per-band evaluation
+BANDS = [(0.0, 4.0), (4.0, 5.0), (5.0, 6.0), (6.0, 99.0)]
 CIRCLE, SLIDER = 1, 2
 
 

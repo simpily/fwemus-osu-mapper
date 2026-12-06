@@ -1,6 +1,6 @@
 """Live training tracker for the terminal.
 
-    python scripts/watch_training.py                      # newest training job
+    python scripts/watch_training.py                      # follows the newest job, switching as new ones start
     python scripts/watch_training.py train_placement_main
 
 Redraws every 2 s: progress bar, time left, and a val-loss chart per epoch
@@ -59,12 +59,15 @@ def render(job: str) -> str:
 
 
 def main() -> None:
-    job = sys.argv[1] if len(sys.argv) > 1 else newest_job()
+    follow = len(sys.argv) < 2
+    job = newest_job() if follow else sys.argv[1]
     try:
         while True:
+            if follow:
+                job = newest_job()
             text = render(job)
             print("\033[2J\033[H" + text + "\n\n  Ctrl-C to quit", flush=True)
-            if "finished" in text.splitlines()[2]:
+            if not follow and "finished" in text.splitlines()[2]:
                 break
             time.sleep(2)
     except KeyboardInterrupt:

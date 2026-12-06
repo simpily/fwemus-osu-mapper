@@ -23,6 +23,10 @@ class PlacementConfig:
     hidden: int = 256
     layers: int = 2
     dropout: float = 0.1
+    # v1.4.1 option 2: the conditions (stars, CS, BPM, SV) also set the GRU's
+    # start state and scale/shift its input and output (FiLM), instead of
+    # being 4 of 26 inputs
+    film: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -40,11 +44,25 @@ class PlacementModel(nn.Module):
         self.head_dist = nn.Linear(h, N_DIST)
         self.head_turn = nn.Linear(h, N_ANGLE)
         self.head_slider = nn.Linear(h, N_ANGLE)
+        if cfg.film:
+            self.cond = nn.Sequential(nn.Linear(4, h), nn.GELU(), nn.Linear(h, 4 * h + cfg.layers * h))
+            nn.init.zeros_(self.cond[-1].weight)
+            nn.init.zeros_(self.cond[-1].bias)
 
     def forward(self, x: torch.Tensor, state=None):
         """x (B, T, N_FEATURES) -> dict of logits (B, T, bins), new GRU state."""
-        y, state = self.gru(self.inp(x), state)
+        z = self.inp(x)
+        if self.cfg.film:
+            h, L = self.cfg.hidden, self.cfg.layers
+            c = self.cond(x[..., 13:17])
+            g1, b1, g2, b2 = (c[..., k * h:(k + 1) * h] for k in range(4))
+            z = z * (1 + g1) + b1
+            if state is None:   # start state from the first step's conditions
+                state = torch.tanh(c[:, 0, 4 * h:]).reshape(x.shape[0], L, h).transpose(0, 1).contiguous()
+        y, state = self.gru(z, state)
         y = self.out(y)
+        if self.cfg.film:
+            y = y * (1 + g2) + b2
         return {"dist": self.head_dist(y), "turn": self.head_turn(y),
                 "slider": self.head_slider(y)}, state
 
