@@ -58,13 +58,14 @@ def main() -> None:
     ap.add_argument("--no-vocals", action="store_true")
     ap.add_argument("--onset-only", action="store_true")
     ap.add_argument("--no-cond", action="store_true")
+    ap.add_argument("--film", action="store_true", help="v1.5: FiLM conditioning (scale/shift per layer)")
     ap.add_argument("--layers", type=int, default=4, help="0 = no context across ticks")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
     cfg = RhythmConfig(use_vocals=not args.no_vocals, onset_only=args.onset_only,
-                       use_cond=not args.no_cond, layers=args.layers)
+                       use_cond=not args.no_cond, layers=args.layers, film=args.film)
     model = RhythmModel(cfg).to(device)
     out_dir = MODELS / args.name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -80,7 +81,7 @@ def main() -> None:
     steps = min(len(loader), args.steps_per_epoch or len(loader))
     total = steps * args.epochs
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    warm = min(500, total // 10)
+    warm = max(1, min(500, total // 10))
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(s / total, 1.0))))
     print(f"{args.name}: {count_params(model) / 1e6:.2f}M params on {device}; "

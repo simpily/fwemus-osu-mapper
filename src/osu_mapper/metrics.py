@@ -95,6 +95,42 @@ def map_stats(bm: Beatmap) -> dict:
     }
 
 
+PAUSE_BEATS = (0.9, 2.5)   # a pause: this long from one object's end to the next start
+PAUSE_AROUND = 4           # start-to-start gaps looked at on each side
+
+
+def pause_stats(bm: Beatmap) -> dict:
+    """Holes in steady rhythm (v1.5, play-test of v1.4.5: "an awkward pause
+    that makes things feel choppy", "rest pockets" in FREEDOM DiVE).
+
+    A pause is an end-to-start gap of 0.9-2.5 beats where the start-to-start
+    gaps of the 4 objects before and after it are steady and short: their
+    median at most half the pause and the second longest at most 3/4 of it.
+    Breaks between sections are longer or not surrounded by steady play, so
+    they don't count. A pocket is a pause inside dense play (neighbours 1/2
+    beat or less)."""
+    idx = bm.timing()
+    objs = [o for o in sorted(bm.hit_objects, key=lambda o: o.time) if not o.is_spinner]
+    if len(objs) < 2 * PAUSE_AROUND + 2:
+        return {"pauses_per_min": 0.0, "pockets_per_min": 0.0}
+    gaps, starts = [], []
+    for a, b in zip(objs, objs[1:]):
+        bl = idx.beat_length_at(b.time) or 500.0
+        gaps.append((b.time - idx.end_time(a)) / bl)
+        starts.append((b.time - a.time) / bl)
+    starts = np.array(starts)
+    k, n_p, n_k = PAUSE_AROUND, 0, 0
+    for i, gap in enumerate(gaps):
+        if not PAUSE_BEATS[0] <= gap <= PAUSE_BEATS[1] or i < k or i + k >= len(gaps):
+            continue
+        around = np.r_[starts[i - k:i], starts[i + 1:i + 1 + k]]
+        if np.median(around) <= gap / 2 + 1e-6 and np.sort(around)[-2] <= 0.75 * gap + 1e-6:
+            n_p += 1
+            n_k += bool(np.median(around) <= 0.5 + 1e-6)
+    minutes = max((objs[-1].time - objs[0].time) / 60000.0, 1e-3)
+    return {"pauses_per_min": n_p / minutes, "pockets_per_min": n_k / minutes}
+
+
 def placement_stats(bm: Beatmap) -> dict:
     """How the cursor moves (v1.4 measures), from each object's move off the
     previous object's end (slider paths included):

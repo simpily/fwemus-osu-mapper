@@ -14,6 +14,7 @@ Generate osu!standard beatmaps from audio.
 1. osu! website -> Settings -> OAuth -> New OAuth Application (callback URL: http://localhost)
 2. `cp .env.example .env` and fill in the client ID and secret
 3. `python scripts/download_maps.py --count 100 --years 2015-2026`
+   (`--query "bpm>=200"` filters the search; `--retry-failed <log>` retries sets a run's log marks FAILED)
 
 Maps go to `data/raw/<set_id>.osz`, with a list in `data/raw/manifest.csv`. `--years` spreads the sets over those years and their months; each set is stripped to its `.osu` files and audio (`--keep-all` keeps videos and images). Songs in the frozen test set, `data/test_sets.tsv` (the 43 songs used in step 6), are never downloaded again, including re-uploads of the same song.
 
@@ -58,6 +59,12 @@ How it works (`src/osu_mapper/audio.py`, `generate.py`): BPM + offset from the o
 For each selected human difficulty, generates a v1 map at the same star rating (with detected and with the human map's timing) and compares: rhythm F1 at ±20/50 ms, star error, map shape and playability. Reference points: random beat/half-beat notes (F1 0.52), a note on every beat (0.61), on every half beat (0.65), another human mapper of the same song (0.75). v1 scores 0.59; a learned rhythm model should beat 0.65 and close in on 0.75.
 
     python scripts/eval_v1.py --rhythm model     # the same for v1.2 (step 10): F1 0.71 with detected timing, v1 0.59
+    python scripts/eval_v1.py --rhythm model --timing learned --tag v1.5-beta   # current generator, ~15 min on 8 workers (--workers)
+
+## Learned tempo and beat phase (v1.5)
+
+    python scripts/build_tempo.py             # human BPM and offset per ranked song, onset envelopes
+    python scripts/train_tempo.py             # models/tempo/main.joblib (--test: the frozen test songs, once)
 
 ## Training data (step 8)
 
@@ -92,6 +99,7 @@ A 1.8 M-parameter model (convolution over the audio frames, transformer across 3
     python scripts/placement_bands.py main            # per star band: the model's own odds vs human
     python scripts/build_rollouts.py                  # v1.4.4 experiment: training data from the model's own moves
     python scripts/stream_runs.py map.osu             # run lengths of 1/4-beat streams (--human for ranked maps)
+    python scripts/eval_pauses.py --split val         # v1.5: pauses in steady rhythm, generated vs ranked, by BPM band
 
 A GRU (~1 M parameters) reads the map object by object and predicts the next move's distance, its turn from the last move and, for sliders, which way the slider leaves its head and how much it bends. Since v1.4.3 the turn is drawn after the distance, and slider shapes (straight, arc, S-curve) follow the predicted bend. Since v1.4.1 the star rating, CS, BPM and SV also set its start state and scale its layers (FiLM), so higher-star maps keep a higher-star style (`--no-film` trains v1.4's model). Notes are sampled from it at temperature 0.85; v1's rules (playfield, overlaps, slider fit) reject bad samples. On the val maps its spacing and turns are close to human (docs/ROADMAP.md, step 11). Models are saved in `models/placement/<name>/` (not committed).
 

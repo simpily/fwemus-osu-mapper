@@ -224,6 +224,10 @@ def main() -> None:
     ap.add_argument("--delay", type=float, default=2.0, help="seconds between downloads")
     ap.add_argument("--keep-all", action="store_true", help="don't strip videos/images")
     ap.add_argument("--seed", type=int, default=0, help="month order with --years")
+    ap.add_argument("--ids", type=lambda x: [int(i) for i in x.split(",")],
+                    help="download these set ids (e.g. to retry ones that failed), no search")
+    ap.add_argument("--retry-failed", type=Path, metavar="LOG",
+                    help="retry the sets a previous run's log marks FAILED")
     args = ap.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -233,7 +237,20 @@ def main() -> None:
     token = get_token()
     print(f"Searching for {args.count} new sets "
           f"(skipping {len(have)} already downloaded and {len(test_ids)} test songs)...")
-    if args.years:
+    if args.retry_failed:
+        args.ids = [int(m) for m in re.findall(r"^\[\d+/\d+\] (\d+) .*FAILED on all mirrors$",
+                                                args.retry_failed.read_text(), re.MULTILINE)]
+    if args.ids:
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", **UA}
+        sets = []
+        for sid in args.ids:
+            if sid in have:
+                continue
+            r = requests.get(f"{API}/beatmapsets/{sid}", headers=headers, timeout=30)
+            r.raise_for_status()
+            sets.append(r.json())
+            time.sleep(1.0)
+    elif args.years:
         sets = plan_by_month(token, args.count, args.years, args, skip, test_ids, test_keys,
                              random.Random(args.seed + len(have)))
     else:

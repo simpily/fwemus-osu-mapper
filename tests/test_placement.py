@@ -195,15 +195,55 @@ def test_thin_rhythm_halves_runs_without_holes():
     import osu_mapper.generate as G
     score = np.full(200, 2.0)
     singles = list(range(40, 200, 4))           # 40 single notes, under the run-share limit
-    score[[40, 48]] = 1.5                       # two of them weak
+    score[[192, 196]] = 1.5                     # the last two are weak (no hole: the map ends there)
     ticks = np.array(list(range(8, 16)) + singles)
     kept = G.thin_rhythm(ticks, score, len(ticks) - 2)
-    assert 40 not in kept and 48 not in kept    # the weakest pattern goes first
+    assert 192 not in kept and 196 not in kept  # the weakest pattern goes first
     assert set(range(8, 16)) <= set(kept)
     score[8:16] = 1.0                           # now the stream is the weakest
     kept = G.thin_rhythm(ticks, score, len(ticks) - 2)
     # halved as a whole (a 1/2-beat run), never punched with holes
     assert [t for t in kept if t < 16] == [8, 10, 12, 14]
+
+
+def test_thin_rhythm_avoids_holes():
+    """v1.5: a weak note in the middle of steady 1-beat notes stays when
+    dropping it would leave a 2-beat hole; a weaker-than-average note
+    elsewhere goes instead."""
+    import osu_mapper.generate as G
+    score = np.full(200, 2.0)
+    singles = list(range(0, 200, 4))
+    score[100] = 1.0                             # weakest, but in the middle of steady play
+    score[196] = 1.8                             # a bit weak, at the end
+    kept = G.thin_rhythm(np.array(singles), score, len(singles) - 1)
+    assert 100 in kept and 196 not in kept
+
+
+def test_thin_rhythm_halves_half_beat_chains():
+    """v1.5: a chain of 1/2-beat notes can become 1-beat notes as a whole."""
+    import osu_mapper.generate as G
+    score = np.full(100, 2.0)
+    chain = list(range(0, 40, 2))                # 20 notes 1/2 beat apart
+    score[chain[1::2]] = 1.2
+    kept = G.thin_rhythm(np.array(chain), score, 10)
+    assert list(kept) == chain[0::2]
+
+
+def test_fill_holes_uses_near_misses():
+    import osu_mapper.generate as G
+    from osu_mapper.rhythm_infer import TickProbs
+    n12 = 3 * 120
+    start = np.zeros(n12)
+    ticks = [t for t in range(0, 60, 2) if t not in (30, 32)]   # 1/2-beat chain, a 1.5-beat hole
+    start[[3 * t for t in ticks]] = 0.95
+    start[3 * 32] = 0.72                         # a near-miss inside the hole (0.9 of the 0.8 threshold)
+    probs = TickProbs(np.arange(n12) * 10.0, start, np.zeros((n12, 2)), np.zeros(n12), np.zeros(n12))
+    notes = [G.Note(tick=t, time=t * 30.0, strength=1.0) for t in ticks]
+    out = G.fill_holes(notes, probs)
+    assert [n.tick for n in out if 28 < n.tick < 34] == [32]
+    assert G.fill_holes(notes, probs, skip=frozenset({32})) == sorted(notes, key=lambda n: n.tick)
+    start[3 * 32] = 0.3                          # too unlikely: the hole stays
+    assert len(G.fill_holes(notes, probs)) == len(notes)
 
 
 def test_thin_rhythm_limits_run_share():

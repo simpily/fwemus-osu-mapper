@@ -200,3 +200,53 @@ Maps: `outputs/baseline/v1.4.5/` (the "v1.4.5.2" files). The play-test maps are 
 | Objects (v1.4.4 → v1.4.5) | 515 → 515 | 343 → 403 | 1155 → 1359 | 388 → 388 |
 | Stars | 4.46 → 4.35 | 4.88 → 4.90 | 7.29 → 7.31 | 5.41 → 5.49 |
 | Spacing scale | x1.10 | x0.83 → x0.80 | x0.90 → x0.81 | x0.97 → x0.95 |
+
+## v1.5-alpha (rhythm holes: the cut avoids holes, near-misses fill them)
+
+    python scripts/generate.py "data/baseline/One Last Kiss.mp3" --artist "Utada Hikaru" --title "One Last Kiss" --stars 4.5 --seed 0 --diff-name "fwemu's Insane (v1.5-alpha)"
+    python scripts/generate.py "GEMN - Fatal.mp3" --artist GEMN --title Fatal --stars 4.8 --seed 0 --diff-name "fwemu's Insane (v1.5-alpha)"
+    python scripts/generate.py "XI - Freedom Dive ↓.mp3" --artist xi --title "FREEDOM DiVE↓" --stars 7.2 --seed 0 --model no_vocals --diff-name "fwemu's 7.2* (v1.5-alpha, no vocals)"
+    python scripts/generate.py "RADWIMPS - Zenzenzense (Movie Version).mp3" --artist RADWIMPS --title "Zenzenzense (Movie Version)" --stars 5.5 --seed 0 --bpm 190 --diff-name "fwemu's 5.5* (v1.5-alpha, 190 BPM)"
+
+Maps: `outputs/baseline/v1.5-alpha/`. A development step of v1.5 (part 6 of the plan), before the retrain.
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Pauses per minute (v1.4.5 → v1.5-alpha) | 0.5 → 0.0 | 4.8 → 2.1 | 12.5 → 0.5 | 1.1 → 0.4 |
+| Ranked maps of its kind, median / top 10% | 0.5 / 1.9 | 0.7 / 3.3 | 0.5 / 4.3 | 0.8 / 2.8 |
+| Objects | 515 → 518 | 403 → 408 | 1359 → 1157 | 388 → 394 |
+| Stars | 4.35 → 4.40 | 4.90 → 4.89 | 7.31 → 7.18 | 5.49 → 5.55 |
+
+Play-test: "feels better".
+
+## v1.5-beta (learned tempo and beat phase)
+
+The same commands as v1.5-alpha with "(v1.5-beta)" names and no `--bpm 190` for Zenzenzense: the timing now comes from `models/tempo/main.joblib`.
+
+Maps: `outputs/baseline/v1.5-beta/`. A development step of v1.5 (parts 1-2), before the retrain.
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Timing (v1.5-alpha → v1.5-beta) | 224 BPM, same | 156 BPM, same | 222.2 BPM, offset 60 → 196 ms (half a beat later) | `--bpm 190` → 189.92 found by itself |
+| Objects | 518 → 602 | 408 → 411 | 1157 → 1133 | 394 → 465 |
+| Stars | 4.58 | 4.90 | 7.10 | 5.39 |
+| Pauses per minute | 0.0 → 0.2 | 2.1 → 2.1 | 0.5 → 0.2 | 0.4 → 0.4 |
+
+Play-test: "feels better" on all four; FREEDOM DiVE only marginally.
+
+Extra: Fatal at 7.2★ (`--stars 7.2 --diff-name "fwemu's 7.2* (v1.5-beta)"`): 474 objects (4.8★: 411), 18% on 1/4, 7.18★, spacing x1.31, pauses per minute 2.8. At 156 BPM the stars come mostly from wider jumps (1/2-beat spacing 259 px), not more notes.
+
+## v1.5 (rhythm model retrained with 200 fast sets, up to 8★)
+
+The v1.5-beta commands with "(v1.5)" names (the maps imported for the play-test were still named "(v1.5c)", before the rename); FREEDOM DiVE without `--model no_vocals` (no v1.5 no-vocals model). The rhythm model is now `models/rhythm/main` = `v1.5_plain`.
+
+Maps: `outputs/baseline/v1.5/`.
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Objects (v1.5-beta → v1.5) | 602 → 508 | 411 → 377 | 1133 → 1468 | 465 → 429 |
+| Stars | 4.38 | 4.88 | 7.19 | 5.50 |
+| On 1/4 ticks | 0% | 11% | 10% | 7% |
+| Pauses per minute (metric) | 0.2 → 1.3 | 2.1 → 4.9 | 0.2 → 0.2 | 0.4 → 1.4 |
+
+Play-test: "utterly amazed of the difference between v1.5 and all other preceding versions"; feels really good on all baseline maps; Fatal "doesn't feel like it has any holes really" despite the higher pause count.

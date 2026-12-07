@@ -7,7 +7,7 @@ Columns in difficulties.csv that later steps rely on:
     split      test (song in data/test_sets.tsv) or train
     selected   test split, 3-5.5 stars, single BPM: the frozen evaluation set
                (eval_timing.py, eval_v1.py)
-    trainable  train split, 2-7 stars, any BPM: v1.2 training data (beat
+    trainable  train split, 2-8 stars (2-7 before v1.5), any BPM: v1.2 training data (beat
                positions are measured per timing section, so BPM changes
                are fine for training; the generator stays single-BPM)
 
@@ -41,7 +41,7 @@ import rosu_pp_py as rosu
 from osu_mapper import Beatmap
 from osu_mapper.snaps import DIVISORS, TOLERANCE_MS, analyse, snap_label
 
-TRAIN_STARS = (2.0, 7.0)
+TRAIN_STARS = (2.0, 8.0)   # v1.5: up to 8★ (was 7★)
 
 
 def load_test_ids(path: Path) -> set[str]:

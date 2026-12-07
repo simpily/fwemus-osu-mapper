@@ -262,6 +262,15 @@ DENSITY_THRESHOLD = 0.8
 # notes (validation songs). 0.65 on 1/4 ticks gives about 1.0x with the same
 # F1 (0.737 vs 0.736).
 QUARTER_THRESHOLD = 0.65
+# v1.5 rhythm holes: a gap of 1-2.5 beats inside steady play feels like a
+# pause (metrics.pause_stats has the full rule)
+HOLE_TICKS = (4, 10)    # start-to-start (cut) or end-to-start (fill) gap, in 1/4 beats
+HOLE_AROUND = 4         # start gaps looked at on each side
+HOLE_COST = 10.0        # the cut makes a hole only when every other choice would
+FILL_MIN = 0.85         # a hole is filled with the best tick scoring at least this (1 = threshold;
+                        # tuned on val: 0.5 / 0.7 / 0.8 / 0.85 gave 0.22 / 0.38 / 0.59 / 0.70 pauses a
+                        # minute, ranked 0.60; 0.85 is closest in every BPM band)
+CUT_CHAINS = True       # the cut may turn a 1/2-beat chain into 1-beat notes
 MAX_SLIDE_BEATS = 1.0   # ranked 3.5-5.5 star maps: 1-3% of slides are longer
 MAX_RUN_SHARE = 0.25    # v1.4.3: when notes are cut, runs of 3+ keep at most 25% of them
                         # (ranked 7* maps at 200-245 BPM: median 19%)
@@ -273,6 +282,13 @@ SHORT_END_MIN = 0.2     # end probability a 1/4-beat slider needs when shortened
 SLIDER_SHARE = (0.32, 0.61)
 
 
+def tick_scores(probs) -> np.ndarray:
+    """The model's start probability on each 1/4-grid tick over its
+    threshold (DENSITY_THRESHOLD, or QUARTER_THRESHOLD on 1/4 ticks)."""
+    p4 = probs.start[::3]
+    return p4 / np.where(np.arange(len(p4)) % 2 == 1, QUARTER_THRESHOLD, DENSITY_THRESHOLD)
+
+
 def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
     """Notes on the 1/4 grid (every third 1/12 tick): the `count` most likely
     ticks, or those above their threshold (DENSITY_THRESHOLD, or
@@ -282,8 +298,7 @@ def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
     from .rhythm_eval import pick_starts
 
     p4 = probs.start[::3]
-    thr = np.where(np.arange(len(p4)) % 2 == 1, QUARTER_THRESHOLD, DENSITY_THRESHOLD)
-    score = p4 / thr      # >= 1: a note; ranked by score when a count is set
+    score = tick_scores(probs)   # >= 1: a note; ranked by score when a count is set
     base = pick_starts(score, threshold=1.0, min_gap=1)
     if count is not None and count < len(base):
         ticks = thin_rhythm(base, score, count)
@@ -312,6 +327,7 @@ def thin_rhythm(ticks: np.ndarray, score: np.ndarray, count: int) -> np.ndarray:
     while len(alive) > count:
         best = best_run = None
         in_runs = 0
+        cands = []                     # (first index, last index, ticks to drop, run of 3+)
         i = 0
         while i < len(alive):          # walk the runs of consecutive ticks
             j = i
@@ -325,17 +341,92 @@ def thin_rhythm(ticks: np.ndarray, score: np.ndarray, count: int) -> np.ndarray:
             else:
                 drop = [t for t in run if t % 2 == 1] or run[1::2]
                 in_runs += len(run)
+            cands.append((i, j, drop, len(run) >= 3))
+            i = j + 1
+        i = 0
+        while CUT_CHAINS and i < len(alive):   # v1.5: chains of 4+ notes 1/2 beat apart become 1-beat notes
+            j = i
+            while j + 1 < len(alive) and alive[j + 1] - alive[j] == 2:
+                j += 1
+            if j - i >= 3:
+                cands.append((i, j, alive[i + 1:j + 1:2], False))
+            i = j + 1
+        for i, j, drop, is_run in cands:
             value = float(np.mean(score[drop]))
+            if _leaves_hole(alive, i, j, set(drop)):
+                value += HOLE_COST
             if best is None or value < best[0]:
                 best = (value, drop)
-            if len(run) >= 3 and (best_run is None or value < best_run[0]):
+            if is_run and (best_run is None or value < best_run[0]):
                 best_run = (value, drop)
-            i = j + 1
         if best_run is not None and in_runs > MAX_RUN_SHARE * len(alive):
             best = best_run
         gone = set(best[1])
         alive = [t for t in alive if t not in gone]
     return np.array(alive, dtype=np.int64)
+
+
+def _is_hole(gap: float, around: np.ndarray) -> bool:
+    """A gap of 1-2.5 beats (in 1/4 beats) among steady, shorter start gaps:
+    their median at most half of it and the second longest at most 3/4."""
+    return (HOLE_TICKS[0] <= gap <= HOLE_TICKS[1] and len(around) >= 2 * HOLE_AROUND
+            and np.median(around) <= gap / 2 and np.sort(around)[-2] <= 0.75 * gap)
+
+
+def _leaves_hole(alive: list[int], i: int, j: int, gone: set[int]) -> bool:
+    """Would dropping `gone` (inside alive[i..j]) leave a hole in steady
+    play? (v1.5: the cut made 49 of FREEDOM DiVE 7.2*'s 51 pauses, 12 a
+    minute against 0.5 in ranked maps of its kind.) Looks only at the notes
+    near the cut, so the cut stays fast."""
+    k = HOLE_AROUND + 1
+    win = [t for t in alive[max(0, i - k):j + k + 1] if t not in gone]
+    for m in range(len(win) - 1):
+        a, b = win[m], win[m + 1]
+        if not any(a < t < b for t in gone):
+            continue
+        around = np.r_[np.diff(win[max(0, m - HOLE_AROUND):m + 1]),
+                       np.diff(win[m + 1:m + 2 + HOLE_AROUND])]
+        if _is_hole(b - a, around):
+            return True
+    return False
+
+
+def fill_holes(notes: list[Note], probs, skip: frozenset = frozenset()) -> list[Note]:
+    """Fill holes in steady play with the model's near-misses (v1.5). After
+    sliders are made, a gap of 1-2.5 beats from one object's end to the next
+    start, among steady shorter gaps, gets the best tick inside it that keeps
+    the local spacing (counted from the end before or the start after) and
+    scores at least FILL_MIN of its threshold, as a circle. Repeats until no
+    hole can be filled. `skip`: ticks the star calibration cut on purpose.
+    (Fatal 4.8*: 4.8 pauses a minute, ranked maps of its kind 0.7; the
+    model's best score inside them was 0.91 of the threshold.)"""
+    score = tick_scores(probs)
+    out = sorted(notes, key=lambda n: n.tick)
+    k = HOLE_AROUND
+    filled = True
+    while filled:
+        filled = False
+        starts = np.diff([n.tick for n in out])
+        for i in range(k, len(out) - k - 1):
+            a, b = out[i], out[i + 1]
+            end = a.tick + int(round(4 * a.slider_beats * a.slides))
+            gap = b.tick - end
+            if not _is_hole(gap, np.r_[starts[i - k:i], starts[i + 1:i + 1 + k]]):
+                continue
+            step = max(1, int(round(np.median(np.r_[starts[i - k:i], starts[i + 1:i + 1 + k]]))))
+            cands = [t for t in range(end + 1, b.tick) if t < len(score) and t not in skip
+                     and ((t - end) % step == 0 or (b.tick - t) % step == 0)]
+            if not cands:
+                continue
+            t = max(cands, key=lambda t: score[t])
+            if score[t] < FILL_MIN:
+                continue
+            out.insert(i + 1, Note(tick=t, time=float(probs.time_ms[3 * t]),
+                                   strength=float(2 * probs.start[3 * t]),
+                                   nc_prob=float(probs.new_combo[3 * t])))
+            filled = True
+            break
+    return out
 
 
 def _in_stream(notes: list[Note], i: int) -> bool:
@@ -724,7 +815,8 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
     if placement is not None:
         min_scale = max(min_scale, 0.8)
 
-    base_count = len(model_rhythm(probs)) if probs is not None else 0
+    base_ticks = {n.tick for n in model_rhythm(probs)} if probs is not None else set()
+    base_count = len(base_ticks)
 
     def make(density: float, scale: float):
         cfg = replace(st, density=density)
@@ -733,6 +825,8 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
             if not base_count:
                 raise ValueError("the rhythm model found no notes (is the audio silent?)")
             notes = model_sliders(notes, probs, cfg, np.random.default_rng(st.seed + 1))
+            if FILL_MIN is not None:
+                notes = fill_holes(notes, probs, frozenset(base_ticks - {n.tick for n in notes}))
         else:
             notes = pick_rhythm(audio, timing, cfg)
             if not notes:

@@ -10,9 +10,14 @@ compared with the other human difficulty of the same set closest in stars
 ("human vs human": how much two human mappers' rhythms agree).
 
 Usage:
-    python scripts/eval_v1.py                 # all 94 (~15-20 min)
+    python scripts/eval_v1.py                 # all sets
     python scripts/eval_v1.py --limit 5
     python scripts/eval_v1.py --rhythm model  # v1.2: the rhythm model (step 10)
+    python scripts/eval_v1.py --workers 1     # no worker processes (slow, ~45 min)
+
+The main process loads audio, finds the timing and runs the rhythm model; the
+map generation (placement model on the CPU) runs in --workers processes
+(default 8, ~5-10 min with the rhythm model).
 
 Output: data/processed/eval_<v1|v1.2>.csv (one row per human difficulty) and a
 summary in the terminal (also saved to outputs/eval_<v1|v1.2>_summary.txt; the
@@ -27,6 +32,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -65,6 +71,27 @@ def timing_error(bm: Beatmap, est: TimingEstimate) -> tuple[float, bool]:
     return err, abs(ratio / octave - 1) < 3e-4
 
 
+_PMODEL = None
+
+
+def _gen(job):
+    """Worker: generate one map and return what the row needs."""
+    global _PMODEL
+    import torch
+
+    torch.set_num_threads(1)
+    key, name, audio_path, timing, st, probs, use_placement = job
+    if use_placement and _PMODEL is None:
+        from osu_mapper.placement_infer import load_placement_model
+
+        _PMODEL = load_placement_model()
+    audio = load(audio_path) if probs is None else None  # rules rhythm needs the audio
+    with redirect_stdout(io.StringIO()):
+        res = generate(audio, timing, st, audio_filename="audio", title="", artist="",
+                       probs=probs, placement=_PMODEL if use_placement else None)
+    return key, name, [o.time for o in res.beatmap.hit_objects], res.stars, map_stats(res.beatmap)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="only the first N sets")
@@ -73,66 +100,91 @@ def main() -> int:
     ap.add_argument("--placement", choices=("model", "rules"), default="model",
                     help="with --rhythm model: placement model (v1.4) or the random walk (v1.3)")
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--timing", choices=("learned", "v1"), default="v1",
+                    help="detected timing: the v1 rule or the learned tempo and phase (v1.5)")
+    ap.add_argument("--tag", help="version label for the output files")
+    ap.add_argument("--workers", type=int, default=8, help="processes for map generation")
     args = ap.parse_args()
-    ver = ("v1.4.5" if args.placement == "model" else "v1.3.1") if args.rhythm == "model" else "v1"
+    ver = args.tag or (("v1.5-alpha" if args.placement == "model" else "v1.3.1") if args.rhythm == "model" else "v1")
     args.out = args.out or ROOT / "data" / "processed" / f"eval_{ver}.csv"
     model = song_key = None
+    use_placement = False
     if args.rhythm == "model":
         from osu_mapper.rhythm_infer import load_rhythm_model, predict_song
         from osu_mapper.songs import FEATURES
 
         model = load_rhythm_model(args.model)
-        pmodel = None
-        if args.placement == "model":
-            from osu_mapper.placement_infer import load_placement_model
-
-            pmodel = load_placement_model()
+        use_placement = args.placement == "model"
         song_key = pd.read_csv(ROOT / "data" / "processed" / "v2_index.csv").drop_duplicates(
             "set_id").set_index("set_id").song_key
+    if args.timing == "learned":
+        from osu_mapper.tempo import TempoModel, learned_timing
+
+        tempo_model = TempoModel.load()
 
     d = pd.read_csv(ROOT / "data" / "processed" / "difficulties.csv")
     sel = d[d.selected]
     sets = sel.set_id.drop_duplicates().tolist()
     if args.limit:
         sets = sets[:args.limit]
-    rows = []
+    rows: dict[tuple, dict] = {}
+    pending: dict[int, int] = {}  # set -> generations not done yet
+    set_bpm: dict[int, float] = {}
     t0 = time.time()
     tmp = Path(tempfile.mkdtemp())
-    for si, sid in enumerate(sets, 1):
+    done_sets = 0
+
+    def collect(result):
+        nonlocal done_sets
+        key, name, g_times, stars, stats = result
+        row = rows[key]
+        for tol in (20, 50):
+            f = rhythm_f1(g_times, row["_h_times"], tol)
+            row[f"{name}_f1_{tol}"] = round(f.f1, 4)
+            if tol == 20:
+                row[f"{name}_precision"] = round(f.precision, 4)
+                row[f"{name}_recall"] = round(f.recall, 4)
+        row[f"{name}_stars"] = round(stars, 3)
+        for k, v in stats.items():
+            row[f"{name}_{k}"] = v
+        sid = key[0]
+        pending[sid] -= 1
+        if pending[sid] == 0:
+            done_sets += 1
+            mine = [x for k, x in rows.items() if k[0] == sid]
+            el = time.time() - t0
+            print(f"[{done_sets}/{len(sets)}] {sid} {set_bpm[sid]:g} BPM  "
+                  f"det F1 {np.mean([x['det_f1_20'] for x in mine]):.2f}  "
+                  f"orc F1 {np.mean([x['orc_f1_20'] for x in mine]):.2f}  "
+                  f"({el / done_sets * (len(sets) - done_sets) / 60:.1f} min left)", flush=True)
+
+    pool = ProcessPoolExecutor(args.workers) if args.workers > 1 else None
+    futures = []
+    for sid in sets:
         osz = ROOT / "data" / "raw" / f"{sid}.osz"
         all_std = d[d.set_id == sid]
         with zipfile.ZipFile(osz) as zf:
             maps = {r.file: (r.stars, Beatmap.parse(zf.read(r.file).decode("utf-8-sig", "replace")))
                     for r in all_std.itertuples()}
         first = next(iter(maps.values()))[1]
-        audio = load(extract_audio(osz, first.audio_filename,
-                                   tmp / f"{sid}{Path(first.audio_filename).suffix.lower()}"))
-        est = estimate_timing(audio)
+        audio_path = extract_audio(osz, first.audio_filename,
+                                   tmp / f"{sid}{Path(first.audio_filename).suffix.lower()}")
+        audio = load(audio_path)
+        est = learned_timing(audio, tempo_model) if args.timing == "learned" else estimate_timing(audio)
+        set_bpm[sid] = est.bpm
         feats = np.load(FEATURES / f"{song_key[sid]}.npy", mmap_mode="r") if model else None
-        for r in sel[sel.set_id == sid].itertuples():
+        mine = list(sel[sel.set_id == sid].itertuples())
+        pending[sid] = 2 * len(mine)
+        for r in mine:
             stars, human = maps[r.file]
             orc = oracle_timing(human)
             err, bpm_ok = timing_error(human, est)
+            key = (sid, r.version)
             row = {"set_id": sid, "version": r.version, "target_stars": stars,
                    "human_bpm": round(orc.bpm, 3), "est_bpm": round(est.bpm, 3),
                    "bpm_ok": bpm_ok, "offset_err_ms": round(err, 1)}
             h_times = [o.time for o in human.hit_objects]
-            for name, timing in (("det", est), ("orc", orc)):
-                st = Settings.for_stars(stars, bpm=timing.bpm, sv_from_bpm=model is not None)
-                probs = predict_song(model, feats, timing, audio.duration_ms, st) if model else None
-                with redirect_stdout(io.StringIO()):
-                    res = generate(audio, timing, st, audio_filename="audio", title="",
-                                   artist="", probs=probs, placement=pmodel if model else None)
-                g_times = [o.time for o in res.beatmap.hit_objects]
-                for tol in (20, 50):
-                    f = rhythm_f1(g_times, h_times, tol)
-                    row[f"{name}_f1_{tol}"] = round(f.f1, 4)
-                    if tol == 20:
-                        row[f"{name}_precision"] = round(f.precision, 4)
-                        row[f"{name}_recall"] = round(f.recall, 4)
-                row[f"{name}_stars"] = round(res.stars, 3)
-                for k, v in map_stats(res.beatmap).items():
-                    row[f"{name}_{k}"] = v
+            row["_h_times"] = h_times
             for k, v in map_stats(human).items():
                 row[f"human_{k}"] = v
             # human vs the other human difficulty closest in stars
@@ -143,14 +195,25 @@ def main() -> int:
                 f = rhythm_f1([o.time for o in other.hit_objects], h_times, 20)
                 row["hh_f1_20"] = round(f.f1, 4)
                 row["hh_other_stars"] = round(o_stars, 3)
-            rows.append(row)
-        el = time.time() - t0
-        print(f"[{si}/{len(sets)}] {sid} {est.bpm:g} BPM  "
-              f"det F1 {np.mean([x['det_f1_20'] for x in rows if x['set_id'] == sid]):.2f}  "
-              f"orc F1 {np.mean([x['orc_f1_20'] for x in rows if x['set_id'] == sid]):.2f}  "
-              f"({el / si * (len(sets) - si) / 60:.1f} min left)", flush=True)
+            rows[key] = row
+            for name, timing in (("det", est), ("orc", orc)):
+                st = Settings.for_stars(stars, bpm=timing.bpm, sv_from_bpm=model is not None)
+                probs = predict_song(model, feats, timing, audio.duration_ms, st) if model else None
+                job = (key, name, audio_path, timing, st, probs, use_placement)
+                if pool:
+                    futures.append(pool.submit(_gen, job))
+                else:
+                    collect(_gen(job))
+        # collect finished work so progress prints while songs are still loading
+        for fut in [f for f in futures if f.done()]:
+            futures.remove(fut)
+            collect(fut.result())
+    for fut in futures:
+        collect(fut.result())
+    if pool:
+        pool.shutdown()
 
-    df = pd.DataFrame(rows)
+    df = pd.DataFrame([{k: v for k, v in r.items() if k != "_h_times"} for r in rows.values()])
     args.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.out, index=False)
     ref = ROOT / "data" / "processed" / "eval_v1.csv"

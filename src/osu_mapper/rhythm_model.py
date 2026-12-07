@@ -39,6 +39,10 @@ class RhythmConfig:
     use_vocals: bool = True     # ablation: hide the vocal channels
     onset_only: bool = False    # ablation: only the onset (and loudness) channels
     use_cond: bool = True       # ablation: no star/BPM/CS... conditioning
+    # v1.5 option C: the conditions also scale and shift the tick vectors
+    # before the transformer and after each of its layers (FiLM), as the
+    # placement model does since v1.4.1, instead of only being added once
+    film: bool = False
     window: int = WINDOW
     offsets: int = len(OFFSETS_MS)
 
@@ -85,6 +89,12 @@ class RhythmModel(nn.Module):
         self.pos_emb = nn.Parameter(torch.zeros(cfg.window, d))
         nn.init.normal_(self.pos_emb, std=0.02)
         self.cond = nn.Sequential(nn.Linear(7, d), nn.GELU(), nn.Linear(d, d))
+        if cfg.film:
+            # (1 + gamma, beta) for the input and each layer's output; starts
+            # at the identity, so training begins where the additive model does
+            self.film = nn.Sequential(nn.Linear(7, d), nn.GELU(), nn.Linear(d, 2 * d * (cfg.layers + 1)))
+            nn.init.zeros_(self.film[-1].weight)
+            nn.init.zeros_(self.film[-1].bias)
         layer = nn.TransformerEncoderLayer(d, cfg.heads, cfg.ff, cfg.dropout,
                                            activation="gelu", batch_first=True, norm_first=True)
         self.encoder = nn.TransformerEncoder(layer, cfg.layers, enable_nested_tensor=False) \
@@ -114,7 +124,16 @@ class RhythmModel(nn.Module):
         z = z + self.pos_emb[None, :W]
         cond = b["cond"] if self.cfg.use_cond else torch.zeros_like(b["cond"])
         z = z + self.cond(cond)[:, None]
-        if self.encoder is not None:
+        if self.cfg.film:
+            d = self.cfg.d_model
+            f = self.film(cond)[:, None]                              # (B, 1, 2d(L+1))
+
+            def mod(z, k):
+                return z * (1 + f[..., 2 * k * d:(2 * k + 1) * d]) + f[..., (2 * k + 1) * d:(2 * k + 2) * d]
+            z = mod(z, 0)
+            for k, layer in enumerate(self.encoder.layers if self.encoder is not None else [], 1):
+                z = mod(layer(z, src_key_padding_mask=~b["valid"]), k)
+        elif self.encoder is not None:
             z = self.encoder(z, src_key_padding_mask=~b["valid"])
         z = self.norm(z)
         return {"start": self.head_start(z).squeeze(-1), "kind": self.head_kind(z),

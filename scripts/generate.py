@@ -32,7 +32,7 @@ from osu_mapper.audio import TimingEstimate, estimate_timing, load
 from osu_mapper.generate import CREATOR, MAPPER_NAME, Settings, difficulty_name, generate
 from osu_mapper.osz import extract_audio, write_osz
 
-VERSION = {"model": "v1.4.5", "rules": "v1"}
+VERSION = {"model": "v1.5", "rules": "v1"}
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,6 +60,9 @@ def main() -> int:
     ap.add_argument("--density", type=float, help="objects per beat (default from --stars)")
     ap.add_argument("--quarter-share", type=float, help="share of 1/4 notes (default 0.10)")
     ap.add_argument("--bpm", type=float); ap.add_argument("--offset", type=float, help="ms")
+    ap.add_argument("--timing", choices=("learned", "v1"), default="learned",
+                    help="BPM and beat phase: learned from ranked maps (v1.5, models/tempo/) or the "
+                         "v1 rule (fold into 120-240 BPM)")
     ap.add_argument("--offset-shift", type=float, default=0.0, help="beats, e.g. 0.5")
     ap.add_argument("--creator", default=CREATOR, help=f'default "{CREATOR}"')
     ap.add_argument("--mapper-name", default=MAPPER_NAME,
@@ -90,6 +93,10 @@ def main() -> int:
     print(f"Loading {audio_path.name} ...")
     audio = load(audio_path)
     est = estimate_timing(audio)
+    if args.timing == "learned" and (ROOT / "models" / "tempo" / "main.joblib").exists():
+        from osu_mapper.tempo import learned_timing
+
+        est = learned_timing(audio)
     bpm = args.bpm or est.bpm
     offset = args.offset if args.offset is not None else est.offset_ms
     timing = TimingEstimate(bpm=bpm, offset_ms=(offset + args.offset_shift * 60000.0 / bpm)
