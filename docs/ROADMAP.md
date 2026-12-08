@@ -233,6 +233,8 @@ Play-test maps keep all their notes: FREEDOM DiVE 7.2★ 1155 → 1359, Fatal 4.
 
 *Measured in v1.5.1 (generated val maps, 185): new combos come too often on easy maps and too rarely on hard ones: <3★ a new combo every 3.8 objects (ranked 4.8), 3-4★ 4.2 (4.3), 4-5★ 4.8 (4.2), 5-6★ 4.8 (3.9), 6★+ 4.4 (3.8). The model's new-combo cutoff is a fixed 0.5 at every star level. **Later (parked 2026-12-08):** a star-dependent cutoff, tuned on val per band like the turn penalty; cosmetic (new combos don't change stars or play).*
 
+*Done in v1.5.2: the cutoff now depends on stars, fit per band on the same 185 val maps by replaying the combo rule on the model's saved new-combo chances: 0.65 at 2.5★, 0.5 at 3.5★, 0.4 at 4.5-5.5★, 0.45 at 6.5★ (flat outside). New-combo share, generated vs ranked: <3★ 0.206 vs 0.208 (was 0.265), 3-4★ 0.232 vs 0.235, 4-5★ 0.234 vs 0.236 (was 0.207), 5-6★ 0.252 vs 0.255 (was 0.210), 6-7★ 0.262 vs 0.256 (was 0.223). 7★+ had only 3 maps; rechecked on the new fast val songs.*
+
 ### Step 13 (optional): Learned beat vs off-beat choice
 
 v1 puts the grid half a beat out on about 1 song in 9. Every ranked map is a labelled example of where the beat is, so a small classifier (beat-synchronous features at the two candidate phases, trained on the step 7 data) can make that call.
@@ -304,6 +306,15 @@ Parts:
 4. **New combos:** already learned since v1.2; the per-band check found a fixed-cutoff bias, parked (step 12).
 
 Health check (94 test difficulties, `eval_v1.5.1`): rhythm identical on 75 of 94 maps (the rest differ only through the star calibration; F1 mean change −0.0007), median F1 0.69, stars within 0.15 on 100%, no playability errors; 1/2-beat spacing per map −0.5 px on average. Play-test maps (all 4.5★+, so only the slider nudges apply): slider vs move One Last Kiss 93 → 86°, Fatal 69 → 90°, FREEDOM DiVE 101 → 116°, Zenzenzense 105° (single maps go both ways; the val population moved 5° towards ranked). **Play-test: "feels better".**
+
+## v1.5.2: combo tuning and val songs over 240 BPM
+
+1. **Held-out fast songs.** 40 ranked sets with a main BPM of 244-300 (median 268), 226 trainable difficulties across every star band (29 at 7-8★), listed in `data/val_extra_sets.tsv`: `build_dataset.split_of` always puts them in val, so no model trains on them. Val grows from 185 to 341 single-BPM maps (156 over 240 BPM).
+2. **New combos** (step 12): the cutoff on the model's new-combo chance now depends on stars (`generate.NC_STARS` / `NC_CUTOFF`: 0.65 at 2.5★, 0.5 at 3.5★, 0.4 at 4.5-5.5★, 0.45 at 6.5★). Fit on the old 185 val maps; on generated maps (`pauses_val_v1.5.2.csv`) new-combo share vs ranked: <3★ 0.211/0.208, 3-4★ 0.232/0.235, 4-5★ 0.234/0.236, 5-6★ 0.252/0.255, 6-7★ 0.243/0.256. On the unseen fast songs: 0.267/0.258 overall, every band within 0.04.
+3. **Rhythm on unseen fast songs** (`compare_rhythm_val.py`, val by main BPM, F1): 240+ BPM 0.751 for v1.5 vs 0.736 for v1.4, so the fast-song retrain carries over to songs it never saw; the gap is widest there (+0.015; <160 BPM 0.723 vs 0.724).
+4. **What the fast val songs show (for v1.6, not fixed here)**, generated vs ranked, maps over 240 BPM: stars within 0.06 (median), but fewer notes (0.87 vs 0.96 objects per beat; 7★+ 1.10 vs 1.28) made up with bigger jumps (1/2-beat move 121 vs 99 px; 7★+ 186 vs 147), more sharp turns (26% vs 19%), more pauses (0.78 vs 0.25 a minute) and more sliders (60% vs 55%). Ranked fast maps get their difficulty from density and keep spacing tighter; ours trade density for spacing. That is star-aware placement (v1.6), plus a density floor for fast songs.
+
+Health check (94 test difficulties, `eval_v1.5.2`): median F1 0.69, stars within 0.15 on 100%, no playability errors; new-combo share median 0.24 (human 0.22; v1.5.1 0.21): 4-5★ 0.244 vs 0.234, 5-6★ 0.262 vs 0.224 (16 maps), so the 5★+ end may be a touch high. **Play-test: "feels better".**
 
 ## v1.6 (planned): placement that plans, listens and remembers
 

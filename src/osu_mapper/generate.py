@@ -253,6 +253,17 @@ def add_repeats(notes: list[Note], st: Settings, rng: np.random.Generator) -> No
 # --------------------------------------------------------------------------
 
 MAX_COMBO = 16
+# v1.5.2: the new-combo cutoff on the model's probability, by stars
+# (interpolated between NC_STARS). A fixed 0.5 gave combos too short on
+# easy maps and too long on hard ones (val, step 12 in the roadmap).
+NC_STARS = (2.5, 3.5, 4.5, 5.5, 6.5)   # fit on val new_combo_share by band
+NC_CUTOFF = (0.65, 0.5, 0.4, 0.4, 0.45)
+
+
+def nc_cutoff(stars: Optional[float]) -> float:
+    if stars is None:
+        return 0.5
+    return float(np.interp(stars, NC_STARS, NC_CUTOFF))
 # The start head was trained with positive weight 4, which moves its
 # probabilities up: p > 0.8 (sigmoid(log 4)) is where a calibrated model
 # would say 0.5. It matches human density: 0.96x on the validation songs,
@@ -502,16 +513,17 @@ def model_sliders(notes: list[Note], probs, st: Settings,
     return notes
 
 
-def assign_combos_and_hitsounds(notes: list[Note]) -> None:
+def assign_combos_and_hitsounds(notes: list[Note], stars: Optional[float] = None) -> None:
     bar = None
     combo = 0
+    cutoff = nc_cutoff(stars)
     for i, n in enumerate(notes):
         this_bar = n.tick // 16
         long_gap = i > 0 and n.tick - notes[i - 1].tick > 16
         if n.nc_prob is None:   # v1: a new combo every bar
             n.new_combo = i == 0 or this_bar != bar or long_gap
         else:                   # v1.2: where the model puts them
-            n.new_combo = i == 0 or long_gap or n.nc_prob > 0.5 or combo >= MAX_COMBO
+            n.new_combo = i == 0 or long_gap or n.nc_prob > cutoff or combo >= MAX_COMBO
         combo = 1 if n.new_combo else combo + 1
         bar = this_bar
         beat_in_bar = (n.tick % 16) // 4
@@ -832,7 +844,7 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
             if not notes:
                 raise ValueError("no notes found (is the audio silent?)")
             notes = assign_sliders(notes, audio, timing, cfg, np.random.default_rng(st.seed + 1))
-        assign_combos_and_hitsounds(notes)
+        assign_combos_and_hitsounds(notes, cfg.stars)
         if placement is not None:
             from .placement_infer import place_with_model
             place_with_model(notes, cfg, np.random.default_rng(st.seed + 2), scale, placement,

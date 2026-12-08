@@ -42,9 +42,27 @@ INDEX = PROCESSED / "v2_index.csv"
 VAL_SHARE = 0.10
 
 
+# v1.5.2: sets always in val (held out from training), e.g. songs over 240 BPM,
+# which val had none of: data/val_extra_sets.tsv, set_id<TAB>note per line.
+def val_extra_ids() -> set[int]:
+    path = PROCESSED.parent / "val_extra_sets.tsv"
+    if not path.exists():
+        return set()
+    return {int(line.split("\t")[0]) for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")}
+
+
+_VAL_EXTRA: set[int] | None = None
+
+
 def split_of(set_id: int, base_split: str) -> str:
+    global _VAL_EXTRA
     if base_split == "test":
         return "test"
+    if _VAL_EXTRA is None:
+        _VAL_EXTRA = val_extra_ids()
+    if int(set_id) in _VAL_EXTRA:
+        return "val"
     h = int(hashlib.sha1(str(set_id).encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
     return "val" if h < VAL_SHARE else "train"
 

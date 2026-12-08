@@ -71,7 +71,9 @@ def _work(job):
                        probs=probs, placement=_PMODEL)
     return {**job["row"], "gen_stars": round(res.stars, 3), "gen_objects": len(res.beatmap.hit_objects),
             **{f"gen_{k}": round(v, 3) for k, v in pause_stats(res.beatmap).items()},
-            **{f"gen_{k}": round(v, 4) for k, v in map_stats(res.beatmap).items() if k in SHAPE}}
+            **{f"gen_{k}": round(v, 4) for k, v in map_stats(res.beatmap).items() if k in SHAPE},
+            # v1.5.2: each note's tick and new-combo probability, to try combo cutoffs offline
+            "gen_nc": ";".join(f"{n.tick}:{n.nc_prob:.3f}" for n in res.notes if n.nc_prob is not None)}
 
 
 def main() -> int:

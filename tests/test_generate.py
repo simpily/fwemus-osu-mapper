@@ -86,3 +86,13 @@ def test_difficulty_names():
     assert difficulty_name(4.6) == "fwemu's Insane"
     assert difficulty_name(5.5) == "fwemu's Expert"
     assert difficulty_name(4.6, mapper="") == "Insane"
+
+
+def test_nc_cutoff_is_stricter_on_easy_maps():
+    from osu_mapper.generate import nc_cutoff
+    assert nc_cutoff(None) == 0.5
+    assert nc_cutoff(1.5) == pytest.approx(0.65)   # flat below the first point
+    assert nc_cutoff(3.5) == pytest.approx(0.5)
+    assert nc_cutoff(5.0) == pytest.approx(0.4)
+    assert nc_cutoff(8.0) == pytest.approx(0.45)   # flat above the last point
+    assert nc_cutoff(2.5) > nc_cutoff(3.5) > nc_cutoff(4.5)

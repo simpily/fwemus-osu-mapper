@@ -264,3 +264,19 @@ Maps: `outputs/baseline/v1.5.1/`.
 | Slider vs move (v1.5 → v1.5.1) | 93° → 86° | 69° → 90° | 101° → 116° | 105° → 105° |
 
 Play-test: "feels better".
+
+## v1.5.2 (star-dependent new-combo cutoff)
+
+The v1.5 commands with "(v1.5.2)" names. Only new combos change, but new combos feed placement, so the layout and the star calibration can move too (Zenzenzense: fewer notes at a wider spacing).
+
+Maps: `outputs/baseline/v1.5.2/`.
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Objects (v1.5.1 → v1.5.2) | 579 → 579 | 377 → 377 | 1229 → 1229 | 429 → 362 |
+| Stars | 4.45 | 4.77 | 7.15 | 5.49 |
+| New-combo share (v1.5.1 → v1.5.2) | 0.313 → 0.342 | 0.210 → 0.244 | 0.286 → 0.324 | 0.256 → 0.351 |
+
+Health check (94 test difficulties): median F1 0.69, stars within 0.15 on 100%, no playability errors. New-combo share by band, generated vs human (v1.5.1 → v1.5.2): 3-4★ 0.211 → 0.218 (0.204), 4-5★ 0.220 → 0.244 (0.234), 5-6★ 0.214 → 0.262 (0.224, 16 maps). Val (341 maps) matched within 0.01 per band; the small test set says the 5★+ end may now be a little high.
+
+Play-test: "feels better".
