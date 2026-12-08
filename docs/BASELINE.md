@@ -250,3 +250,17 @@ Maps: `outputs/baseline/v1.5/`.
 | Pauses per minute (metric) | 0.2 → 1.3 | 2.1 → 4.9 | 0.2 → 0.2 | 0.4 → 1.4 |
 
 Play-test: "utterly amazed of the difference between v1.5 and all other preceding versions"; feels really good on all baseline maps; Fatal "doesn't feel like it has any holes really" despite the higher pause count.
+
+## v1.5.1 (calmer easy maps, slider head nudges)
+
+The v1.5 commands with "(v1.5.1)" names. All four maps are 4.5★ or more, so only the slider nudges change them (the turn penalty works below 4★).
+
+Maps: `outputs/baseline/v1.5.1/`.
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Objects (v1.5 → v1.5.1) | 508 → 579 | 377 → 377 | 1468 → 1229 | 429 → 429 |
+| Stars | 4.40 | 4.82 | 7.29 | 5.57 |
+| Slider vs move (v1.5 → v1.5.1) | 93° → 86° | 69° → 90° | 101° → 116° | 105° → 105° |
+
+Play-test: "feels better".

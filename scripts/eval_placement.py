@@ -8,6 +8,11 @@ positions differ:
 and compares cursor movement with the human map (metrics.placement_stats),
 per star band. No star calibration (spacing scale 1).
 
+Only maps whose timing fits one grid are used (v1.5.1), as the generator
+makes: on maps with BPM changes or shifted sections the rhythm rebuilt on
+one grid put 30% of notes on the wrong snap (val: 43 of 226 maps); --all
+keeps them.
+
     python scripts/eval_placement.py --split val      # for tuning
     python scripts/eval_placement.py --split test     # the frozen test songs, once
 
@@ -60,6 +65,22 @@ def human_notes(bm: Beatmap):
     return notes, timing
 
 
+def one_grid(bm: Beatmap, tol_ms: float = 2.0) -> bool:
+    """True if every timing section has the main section's beat length and
+    starts on its 1/4 grid (within tol_ms), so one grid fits the whole map."""
+    ti = bm.timing()
+    objs = sorted(bm.hit_objects, key=lambda o: o.time)
+    tp0 = ti.timing_point_at(objs[len(objs) // 2].time)
+    bl0 = ti.beat_length(tp0)
+    for tp in bm.uninherited_points:
+        if abs(ti.beat_length(tp) - bl0) > 0.01:
+            return False
+        d = (tp.time - tp0.time) / (bl0 / 4)
+        if abs(d - round(d)) * bl0 / 4 > tol_ms:
+            return False
+    return True
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
@@ -68,6 +89,7 @@ def main() -> None:
                     help="v1.4.2: SAME_PULL values to compare (default: the module's)")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--model", nargs="+", default=["main"], help="one or more placement models")
+    ap.add_argument("--all", action="store_true", help="also maps with several timing sections")
     args = ap.parse_args()
     idx = pd.read_csv(PROCESSED / "v2_index.csv")
     idx = idx[idx.split == args.split].reset_index(drop=True)
@@ -78,10 +100,13 @@ def main() -> None:
     tags = [(m, t, ("model" if len(models) == 1 else m.replace("/", "_")) + f"_t{t:g}"
              + (f"_p{pl:g}" if len(pulls) > 1 else ""), pl)
             for m in models for t in args.temperature for pl in pulls]
-    rows = []
+    rows, skipped = [], 0
     for k, r in enumerate(idx.itertuples(), 1):
         with zipfile.ZipFile(ROOT / "data" / "raw" / f"{r.set_id}.osz") as zf:
             bm = Beatmap.parse(zf.read(r.file).decode("utf-8-sig", "replace"))
+        if not args.all and not one_grid(bm):
+            skipped += 1
+            continue
         notes, timing = human_notes(bm)
         st = replace(Settings.for_stars(r.stars, bpm=timing.bpm, sv_from_bpm=True), stars=r.stars,
                      cs=r.cs, slider_multiplier=r.slider_multiplier)
@@ -110,7 +135,9 @@ def main() -> None:
     df = pd.DataFrame(rows)
     df.to_csv(PROCESSED / f"eval_placement_{args.split}.csv", index=False)
     names = ["human", "walk"] + [tag for _, _, tag, _ in tags]
-    lines = [f"Placement on the {args.split} difficulties ({len(df)}), same rhythm as the human map; median",
+    lines = [f"Placement on the {args.split} difficulties ({len(df)}"
+             + (f"; {skipped} with several timing sections skipped" if skipped else "")
+             + "), same rhythm as the human map; median",
              f"{'':22s}" + "".join(f"{n:>13s}" for n in names)]
     for key in KEYS:
         lines.append(f"  {key:20s}" + "".join(

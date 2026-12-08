@@ -1,6 +1,6 @@
 # Roadmap after v1: learned rhythm and placement
 
-Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement, v1.4.2 = even spacing for repeated rhythms, v1.4.3 = whole streams, turns drawn after the distance, slider bends from the model, v1.4.4 = even streams, denser 4-5★ maps, v1.4.5 = narrower streams on fast songs, calibration keeps its closest try (v1.4.x for further placement follow-ups), v1.5 = tempo and fast-song rhythm (v1.5-alpha pauses, v1.5-beta learned tempo, v1.5 retrained rhythm model), v1.6 = placement that plans, listens and remembers (planned, after v1.5). (This plan was first called "v2".)
+Versions built from this plan are numbered v1.x: v1.1 = step 7 (dataset), v1.2 = steps 8-10 (rhythm model in the generator), v1.2.1 and v1.2.2 = play-test fixes, v1.3 = sliders, v1.3.1 = circles in streams, v1.4 = step 11 (placement model), v1.4.1 = star-aware placement, v1.4.2 = even spacing for repeated rhythms, v1.4.3 = whole streams, turns drawn after the distance, slider bends from the model, v1.4.4 = even streams, denser 4-5★ maps, v1.4.5 = narrower streams on fast songs, calibration keeps its closest try (v1.4.x for further placement follow-ups), v1.5 = tempo and fast-song rhythm (v1.5-alpha pauses, v1.5-beta learned tempo, v1.5 retrained rhythm model), v1.5.1 = the parked v1.4.x placement fixes, v1.6 = placement that plans, listens and remembers (planned, after v1.5). (This plan was first called "v2".)
 
 v1.x replaces the two weakest parts of v1, the hand-written **rhythm** rules and the **placement** random walk, with small models trained on ranked maps. Timing detection, settings, star calibration and .osz writing stay as they are in v1.
 
@@ -231,6 +231,8 @@ Play-test maps keep all their notes: FREEDOM DiVE 7.2★ 1155 → 1359, Fatal 4.
 
 **Done when:** new-combo share and combo length per star band are close to human.
 
+*Measured in v1.5.1 (generated val maps, 185): new combos come too often on easy maps and too rarely on hard ones: <3★ a new combo every 3.8 objects (ranked 4.8), 3-4★ 4.2 (4.3), 4-5★ 4.8 (4.2), 5-6★ 4.8 (3.9), 6★+ 4.4 (3.8). The model's new-combo cutoff is a fixed 0.5 at every star level. **Later (parked 2026-12-08):** a star-dependent cutoff, tuned on val per band like the turn penalty; cosmetic (new combos don't change stars or play).*
+
 ### Step 13 (optional): Learned beat vs off-beat choice
 
 v1 puts the grid half a beat out on about 1 song in 9. Every ranked map is a labelled example of where the beat is, so a small classifier (beat-synchronous features at the two candidate phases, trained on the step 7 data) can make that call.
@@ -290,7 +292,18 @@ Parts:
 
 **Done when:** tempo right on 95% of held-out songs; 1/4 share and stream length per BPM and star band close to human with detected timing; F1 no worse than v1.4.1; pauses per minute within the ranked top 10% for every population; the play-test feels better.
 
-**Status after v1.5 (2026-12-07):** tempo 91% on the test songs (goal 95%: missed; the rest are octave conventions where mappers disagree); 1/4 share close to human at 3-5.5★ (0.06 vs 0.08) but low at 6★+ on val (0.088 vs 0.115); F1 0.70, no worse; pauses on val within the ranked top 10% for 94% of maps (mid-high band 78%); play-test: much better on every baseline map. Open: songs over 240 BPM have no val or test data; FREEDOM DiVE's half-beat phase flip; Zenzenzense's mid-song drift.
+**Status after v1.5 (2026-12-07):** tempo 91% on the test songs (goal 95%: missed; the rest are octave conventions where mappers disagree); 1/4 share close to human at 3-5.5★ (0.06 vs 0.08) but low at 6★+ on val (0.088 vs 0.115); F1 0.70, no worse; pauses on val within the ranked top 10% for 94% of maps (mid-high band 78%); play-test: much better on every baseline map. Open: songs over 240 BPM have no val or test data; FREEDOM DiVE's half-beat phase flip.
+
+*Correction (2026-12-08): Zenzenzense's thin stretch at 0:43-1:03 is not beat drift any more. With v1.5's timing (189.92 BPM) its drum hits there sit as close to the grid as in the rest of the song (median 15 ms off, elsewhere 19-20 ms). The section is quieter and has no bright percussion (high bands −51 to −53 dB vs −41 to −45 after 1:03, loudness −9.3 vs −6.3 dB), and the rhythm model's confidence peaks at 0.60-0.93 there (1.00 elsewhere), below the 5.5★ threshold: it maps the calmer section lightly, as mappers do. The user hears it as a rest and finds it right.*
+
+## v1.5.1: the parked v1.4.x placement fixes
+
+1. **`eval_placement` only scores maps with one timing grid.** It rebuilt every map's rhythm on its main timing section; on maps with BPM changes or shifted sections that put 30% of notes on the wrong snap (one-grid maps: 0.9%). Val: 183 of 226 maps kept (`--all` for the old behaviour). Corrected val baseline (human rhythm, no calibration): <3★ 1/2-beat move 69 px (human 54), sharp turns 14% (2%); 3-4★ 109 px (92), 24% (8%); slider vs move 96° (68°).
+2. **Calmer easy maps.** On generated maps (full star calibration, `eval_pauses.py --min-stars 0`, which now also records placement stats) the distance was already right under 3★ (48 px vs 54), only the turns were not: sharp turns 9% (ranked 2%) under 3★, 16% (8%) at 3-4★. A logit penalty on turns over 120° (`placement_infer.CALM_SHARP`), full up to 3★ and none from 4★: penalty 1 / 2 / 4 gave 4 / 2 / 1% under 3★ and 11 / 7 / 3% at 3-4★; **2** kept. From 4★ generated maps already turn less than ranked (24% vs 30%), so it ends there. Stars, notes and pauses unchanged.
+3. **Slider direction.** A slider that doesn't fit tries nearby head angles (±0.3, ±0.6, ±0.9 rad, `HEAD_NUDGES`) before the move is redrawn. Per val map: slider vs move −5.1 ± 2.1° (small nudges ±0.2/0.4: −3.0 ± 1.8°); 5-6★ 103 → 96°, 6★+ 114 → 103° (ranked 87 / 84); 1/2-beat moves −0.8 ± 3.7 px (noise), stars and pauses unchanged.
+4. **New combos:** already learned since v1.2; the per-band check found a fixed-cutoff bias, parked (step 12).
+
+Health check (94 test difficulties, `eval_v1.5.1`): rhythm identical on 75 of 94 maps (the rest differ only through the star calibration; F1 mean change −0.0007), median F1 0.69, stars within 0.15 on 100%, no playability errors; 1/2-beat spacing per map −0.5 px on average. Play-test maps (all 4.5★+, so only the slider nudges apply): slider vs move One Last Kiss 93 → 86°, Fatal 69 → 90°, FREEDOM DiVE 101 → 116°, Zenzenzense 105° (single maps go both ways; the val population moved 5° towards ranked). **Play-test: "feels better".**
 
 ## v1.6 (planned): placement that plans, listens and remembers
 

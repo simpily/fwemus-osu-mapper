@@ -78,6 +78,26 @@ STREAM_SCALE_BPM = (140.0, 160.0)
 STREAM_SCALE = (1.0, 0.7)
 # a move is redrawn if it lands within OVERLAP_R circle radii of a note
 # from the last OVERLAP_MS (not the one just before it)
+# v1.5.1: calmer easy maps. Under 3 stars generated maps move 69 px per
+# 1/2 beat (ranked 54) and turn over 120 degrees 14% of the time (ranked 2%);
+# at 3-4 stars 109 vs 92 px and 24% vs 8% (eval_placement, val). Both ease
+# off by stars: full effect up to CALM_STARS[0], none from CALM_STARS[1].
+# With star calibration (generated val maps) the distance is already right
+# (<3 stars 48 px, ranked 54), so only the turns are calmed. Sharp turns,
+# penalty 0 / 1 / 2 / 4: <3 stars 9 / 4 / 2 / 1% (ranked 2%), 3-4 stars
+# 16 / 11 / 7 / 3% (ranked 8%); from 4 stars generated maps already turn
+# less than ranked ones (24% vs 30%), so the effect ends at 4.
+CALM_STARS = (3.0, 4.0)
+CALM_SCALE = 1.0          # distance factor at full effect (1 = off)
+CALM_SHARP = 2.0          # logit penalty on turns over 120 degrees at full effect (0 = off)
+# v1.5.1: a slider that doesn't fit tries nearby head angles (radians) before
+# the whole move is redrawn: redrawing favoured sliders aimed sideways
+# (slider vs move 96 degrees, ranked 68). Generated val maps (185), slider
+# vs move per map: +-0.2/0.4 rad -3.0 +- 1.8 degrees, +-0.3/0.6/0.9 rad
+# -5.1 +- 2.1 (5-6 stars 103 -> 96, 6+ 114 -> 103, ranked 87 / 84);
+# 1/2-beat moves unchanged (-0.8 +- 3.7 px), stars and pauses unchanged.
+HEAD_NUDGES = (0.0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9)
+
 OVERLAP_MS = 2000
 OVERLAP_R = 1.6
 # v1.4.4: inside streams a note may land on the notes of the last half beat
@@ -157,6 +177,15 @@ def same_rhythm(objs: list[Obj], i: int) -> bool:
             and abs(objs[i].gap - objs[i - 1].gap) < 0.03)
 
 
+def calm_weight(stars: float) -> float:
+    """1 at CALM_STARS[0] and below, 0 from CALM_STARS[1]."""
+    lo, hi = CALM_STARS
+    return float(np.clip((hi - stars) / (hi - lo), 0.0, 1.0))
+
+
+_SHARP_BINS = torch.tensor([abs(angle_from_bin(b, 0.5)) > math.radians(120) for b in range(36)])
+
+
 def _pull(logits: torch.Tensor, prev: float, strength: Optional[float] = None) -> torch.Tensor:
     """Distance logits leaning towards `prev` px (see SAME_PULL)."""
     with np.errstate(divide="ignore"):
@@ -209,6 +238,9 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
     stats = {"model": 0, "fallback": 0}
     near_ms = STREAM_OVERLAP_BEATS * 60000.0 / bpm
     stream_scale = float(np.interp(bpm, STREAM_SCALE_BPM, STREAM_SCALE))
+    calm = calm_weight(st.stars)
+    calm_scale = 1.0 + (CALM_SCALE - 1.0) * calm
+    calm_sharp = CALM_SHARP * calm
     for i, (n, ob) in enumerate(zip(notes, objs)):
         if ob.first:
             w = Walk(x=w.x, y=w.y, heading=w.heading)
@@ -218,10 +250,10 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
         turn_cache: dict = {}
 
         def turn_lg(b: int) -> torch.Tensor:   # v1.4.3: the turn knows the distance
-            if "turn" in lg:
-                return lg["turn"]
             if b not in turn_cache:
-                t = model.turn_logits(out["hidden"], torch.tensor([[b]]))[0, 0]
+                t = lg["turn"] if "turn" in lg else model.turn_logits(out["hidden"], torch.tensor([[b]]))[0, 0]
+                if calm_sharp > 0:
+                    t = t - calm_sharp * _SHARP_BINS.to(t.dtype)
                 turn_cache[b] = t
             return turn_cache[b]
         length = n.slider_beats * px_per_beat
@@ -253,7 +285,7 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
         # stream pull copies distances across circle -> slider moves too, and
         # scaling only circle moves made those 1.4x longer than the stream
         quarter = i > 0 and not ob.first and ob.gap <= 0.26
-        move_scale = spacing_scale * (stream_scale if quarter else 1.0)
+        move_scale = spacing_scale * (stream_scale if quarter else 1.0) * calm_scale
         for k in range(MAX_TRIES):
             # a drawn distance gets TURN_TRIES directions before it is redrawn:
             # redrawing at once would favour short moves (long ones hit walls)
@@ -292,10 +324,13 @@ def place_with_model(notes, st, rng: np.random.Generator, spacing_scale: float,
                 if shape == "wave":   # its first tangent leans off the chord: aim the tangent
                     head -= math.atan2(0.22 * bend, 1 / 3)
                 fit = None
-                for b in (bend, -bend, 0.0):
-                    ct, pts, end, out_h = _slider_path(p, head, length, b, shape)
-                    if all(_inside(q) for q in _path_points(p, ct, pts)):
-                        fit = (ct, pts, end, out_h)
+                for nudge in HEAD_NUDGES:
+                    for b in (bend, -bend, 0.0):
+                        ct, pts, end, out_h = _slider_path(p, head + nudge, length, b, shape)
+                        if all(_inside(q) for q in _path_points(p, ct, pts)):
+                            fit = (ct, pts, end, out_h)
+                            break
+                    if fit is not None:
                         break
                 if fit is None:
                     continue

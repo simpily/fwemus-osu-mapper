@@ -349,3 +349,25 @@ def test_place_with_model_narrows_streams_at_high_bpm():
         return np.median([math.dist(a.pos, b.pos) for a, b in zip(notes, notes[1:])])
 
     assert 0.65 < stream_moves(200.0) / stream_moves(120.0) < 0.75      # x0.7 above 160 BPM
+
+
+def test_calm_weight_fades_out_by_stars():
+    from osu_mapper.placement_infer import CALM_STARS, calm_weight
+
+    lo, hi = CALM_STARS
+    assert calm_weight(lo - 1) == 1.0
+    assert calm_weight(lo) == 1.0
+    assert 0.0 < calm_weight((lo + hi) / 2) < 1.0
+    assert calm_weight(hi) == 0.0
+    assert calm_weight(7.0) == 0.0
+
+
+def test_sharp_bins_are_turns_over_120_degrees():
+    import math
+
+    from osu_mapper.placement import angle_from_bin
+    from osu_mapper.placement_infer import _SHARP_BINS
+
+    for b, sharp in enumerate(_SHARP_BINS.tolist()):
+        assert sharp == (abs(angle_from_bin(b, 0.5)) > math.radians(120))
+    assert 0 < sum(_SHARP_BINS.tolist()) < 36

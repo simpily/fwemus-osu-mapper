@@ -39,7 +39,7 @@ from osu_mapper.osz import extract_audio  # noqa: E402
 
 from eval_v1 import oracle_timing  # noqa: E402
 
-SHAPE = ("obj_per_beat", "quarter_share", "slider_share")
+SHAPE = ("obj_per_beat", "quarter_share", "slider_share", "move_half", "move_beat", "turn_sharp", "turn_mean", "slider_turn", "spacing_consistency", "new_combo_share")
 BANDS = [(0, 130, "slow <130"), (130, 170, "mid-high 130-170"), (170, 200, "fast 170-200"),
          (200, 400, "very fast 200+")]
 
@@ -58,8 +58,13 @@ def _work(job):
         _PMODEL = load_placement_model()
     import osu_mapper.generate as G
 
-    for name, value in job["overrides"].items():
-        setattr(G, name, value)
+    import osu_mapper.placement_infer as PI
+
+    for name, value in job["overrides"].items():   # pi.NAME: placement_infer, else generate
+        if name.startswith("pi."):
+            setattr(PI, name[3:], value)
+        else:
+            setattr(G, name, value)
     timing, st, probs = job["timing"], job["settings"], job["probs"]
     with redirect_stdout(io.StringIO()):   # with the model's rhythm, generate doesn't use the audio
         res = generate(None, timing, st, audio_filename="audio", title="", artist="",
@@ -75,12 +80,13 @@ def main() -> int:
     ap.add_argument("--fast-train", type=int, default=0,
                     help="also this many train difficulties at 200+ BPM and 6*+ (few in val)")
     ap.add_argument("--min-stars", type=float, default=3.0)
+    ap.add_argument("--max-stars", type=float, default=99.0)
     ap.add_argument("--model", default="main", help="rhythm model")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--tag", default="now")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
-                    help="override a generate.py constant, e.g. --set FILL_MIN=0.5 (None turns the fill off)")
+                    help="override a generate.py constant, e.g. --set FILL_MIN=0.5 (None turns the fill off); pi.NAME for placement_infer")
     args = ap.parse_args()
 
     from osu_mapper.rhythm_infer import load_rhythm_model, predict_song
@@ -88,7 +94,7 @@ def main() -> int:
 
     d = pd.read_csv(ROOT / "data" / "processed" / "v2_index.csv")
     d = d[d.single_bpm]
-    sel = d[(d.split == args.split) & (d.stars >= args.min_stars)]
+    sel = d[(d.split == args.split) & (d.stars >= args.min_stars) & (d.stars < args.max_stars)]
     if args.fast_train:
         fast = d[(d.split == "train") & (d.bpm >= 200) & (d.stars >= 6)]
         sel = pd.concat([sel, fast.sample(min(args.fast_train, len(fast)), random_state=0)])
