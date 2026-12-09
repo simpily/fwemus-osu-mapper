@@ -134,7 +134,11 @@ def test_model_sliders_fit_shorten_or_stay_circles():
 
 def test_slider_share_kept_in_ranked_range():
     pr = fake_probs()
-    pr.end[:] = 0.5                         # every note could be a slider
+    pr.end[:] = 0.5                         # every note could be a slider ...
+    notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
+    assert all(n.slider_beats != 0.25 for n in notes if n.tick not in (0, 16))   # ... but not as 1/4-beat fill
+    pr.end[:] = 0.3
+    pr.end[6::12] = 0.5                     # best end half a beat on
     notes = model_sliders(model_rhythm(pr), pr, Settings(), np.random.default_rng(0))
     share = np.mean([n.slider_beats > 0 for n in notes])
     assert SLIDER_SHARE[0] <= share <= SLIDER_SHARE[1] + 0.1   # model said 2 of 10: raised

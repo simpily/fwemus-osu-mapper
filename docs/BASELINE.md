@@ -330,3 +330,18 @@ FREEDOM DiVE now gets AR 9.6 (was 9) and 12% of its notes on 1/4; it gets its st
 
 Maps imported. Play-test: "they feel better"; FREEDOM DiVE "should be even faster, but it's good".
 
+## v1.6.1 (FREEDOM DiVE only)
+
+The v1.6 FREEDOM DiVE command with a "(v1.6.1)" name. Maps: `outputs/baseline/v1.6.1/` (imported).
+
+| FREEDOM DiVE 7.2★ | v1.6 | v1.6.1 |
+|---|---|---|
+| Objects | 1365 | 983 |
+| Stars | 7.21 | 7.14 |
+| Spacing | x0.80 | x0.93 |
+| 1/4-beat sliders | 52% | 10% |
+| 1/2-beat jump | 127 px | 199 px |
+| Aim / speed | 3.67 / 3.34 | 3.67 / 3.26 |
+
+Play-test: "it feels better".
+

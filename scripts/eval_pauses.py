@@ -39,7 +39,7 @@ from osu_mapper.osz import extract_audio  # noqa: E402
 
 from eval_v1 import oracle_timing  # noqa: E402
 
-SHAPE = ("obj_per_beat", "quarter_share", "slider_share", "move_half", "move_beat", "turn_sharp", "turn_mean", "slider_turn", "spacing_consistency", "new_combo_share",
+SHAPE = ("obj_per_beat", "quarter_share", "slider_share", "slider_quarter", "move_half", "move_beat", "turn_sharp", "turn_mean", "slider_turn", "spacing_consistency", "new_combo_share",
          "stream_turn_mean", "stream_turn_sharp", "stream_spacing", "after_slider_turn")
 BANDS = [(0, 130, "slow <130"), (130, 170, "mid-high 130-170"), (170, 200, "fast 170-200"),
          (200, 400, "very fast 200+")]

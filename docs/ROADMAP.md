@@ -396,6 +396,15 @@ Chosen: `FLOOR_FRAC` 0.5 below 6★ and off from 6★ (`FLOOR_MAX_STARS`): at 6�
 
 Health check (94 test difficulties, `eval_v1.6`; v1.6-beta → v1.6, human last): median F1 0.70, stars within 0.15 on 100% (median 0.06), no playability errors; slider vs move 70 → 74° (69), stream turns over 45° 30 → 23% (25), sharp turns 15 → 15% (20), 1/2-beat move 97 → 95 px (111), objects per beat 1.01 → 1.07 (1.16), close overlaps 3171 → 2987 (7049). Health check 23 min. Play-test: "they feel better"; FREEDOM DiVE 7.2★ "should be even faster, but it's good" (left for later: more speed at 7★+).
 
+### v1.6.1: FREEDOM DiVE faster, no 1/4-beat kick sliders
+
+Play-test of v1.6: FREEDOM DiVE 7.2★ "should be even faster", and "weird fast and short sliders".
+
+1. **Short sliders.** 52% of FREEDOM DiVE's sliders lasted 1/4 beat (67 ms at 222 BPM; ranked 6.9-7.5★ at 200-245 BPM: 21%). The model wanted few sliders there, so the slider share was raised to its 32% floor, and the only notes left to convert were 1/2 beat before the next one: 1/4-beat sliders. Filling to the floor now uses only sliders of 1/2 beat or more (`QUARTER_FILL_MIN`): 52 → 11%. On val, 1/4-beat sliders were already rare (generated 0-1% per band, ranked 5-10%) and nothing else changed. New stat `slider_quarter` in `map_stats`.
+2. **Bigger, quicker jumps from 7★** (the user's choice of what "faster" means). FREEDOM DiVE's jumps were squeezed to x0.80 to hit 7.2★. From 7★ the spacing now stays at x0.9 or more and notes are cut instead (`MIN_SCALE_BY_STARS`), unless the map would then have under 60% of ranked's notes per beat for its stars and BPM (`MIN_SCALE_KEEP`); then x0.8 as before. Without that guard, two val 7★ maps with half of ranked's density lost 15% more notes. FREEDOM DiVE: 1159 → 983 objects, 1/2-beat jumps 146 → 199 px, aim / speed 3.77 / 3.35 → 3.67 / 3.26. Val 7★+ (29 maps): 2 changed, stars within 0.15 on all.
+
+Play-test: "it feels better".
+
 ## Out of scope for v1.x
 
 - Generating maps for variable-BPM songs (v3 or later; multi-BPM maps are still used as training data)

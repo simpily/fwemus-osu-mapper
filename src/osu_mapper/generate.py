@@ -306,6 +306,9 @@ MAX_SLIDE_BEATS = 1.0   # ranked 3.5-5.5 star maps: 1-3% of slides are longer
 MAX_RUN_SHARE = 0.25    # v1.4.3: when notes are cut, runs of 3+ keep at most 25% of them
                         # (ranked 7* maps at 200-245 BPM: median 19%)
 MAX_SCALE_BY_STARS = ((3.5, 1.35), (4.0, 1.1), (5.0, 1.1), (5.5, 1.35))   # v1.4.4: see generate()
+MIN_SCALE_BY_STARS = ((6.5, 0.8), (7.0, 0.9))   # v1.6.1: see generate()
+MIN_SCALE_KEEP = 0.6    # v1.6.1: ... unless the map then has under this share of ranked's notes per beat
+QUARTER_FILL_MIN = 2     # 1/4 beats: shortest slider made only to reach SLIDER_SHARE
 SHORT_END_MIN = 0.2     # end probability a 1/4-beat slider needs when shortened to fit
 # Slider share per map: the 10th-90th percentile of ranked 3.5-5.5 star maps
 # (958 maps, median 0.46). The model's own share swings past both ends on
@@ -577,7 +580,11 @@ def model_sliders(notes: list[Note], probs, st: Settings,
     lo = int(np.ceil(SLIDER_SHARE[0] * len(notes)))
     hi = int(np.floor(SLIDER_SHARE[1] * len(notes)))
     if slider.sum() < lo:
-        for i in sorted(np.flatnonzero(~slider & (length > 0)), key=lambda i: -p_slider[i]):
+        # v1.6.1: not as 1/4-beat sliders. Those were all that was left on
+        # FREEDOM DiVE 7.2* (a note 1/2 beat before the next), so filling to
+        # the floor made 52% of its sliders 67 ms kicks (ranked 6.9-7.5*
+        # at 200-245 BPM: 21%; play-test: "weird fast and short sliders")
+        for i in sorted(np.flatnonzero(~slider & (length >= QUARTER_FILL_MIN)), key=lambda i: -p_slider[i]):
             if slider.sum() >= lo:
                 break
             slider[i] = True
@@ -909,8 +916,16 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
     # v1.4: the placement model picks its own distances; squeezing them
     # below x0.8 turned Freedom Dive 7.2* jumps into overlaps (x0.52), so
     # past that the density goes down instead
+    # v1.6.1: from 7* jumps keep at least x0.9 and the density goes down
+    # instead (play-test: FREEDOM DiVE 7.2* "should be even faster", the
+    # user wants bigger, quicker jumps; it got x0.80 and 1/2-beat moves of
+    # 146 px, at x0.9 199 px). Not on maps already far sparser than ranked:
+    # on val two 7* maps with 0.6 objects per beat (ranked 1.35) lost 15% more
+    # notes, so below MIN_SCALE_KEEP of ranked's density it falls back to x0.8.
+    loose_min = min_scale
     if placement is not None:
-        min_scale = max(min_scale, 0.8)
+        loose_min = max(min_scale, 0.8)
+        min_scale = max(min_scale, float(np.interp(st.stars, *zip(*MIN_SCALE_BY_STARS))))
 
     base_ticks = {n.tick for n in model_rhythm(probs, stars=st.stars)} if probs is not None else set()
     base_count = len(base_ticks)
@@ -968,6 +983,19 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
 
     if not calibrate:
         return make(st.density, 1.0)
+    res = _calibrate(search_spacing, st)
+    if min_scale > loose_min and probs is not None and timing.bpm:
+        objs = sorted(o.time for o in res.beatmap.hit_objects)
+        beats = max((objs[-1] - objs[0]) * timing.bpm / 60000.0, 1.0)
+        typical = Settings.for_stars(st.stars, bpm=timing.bpm).density
+        if len(objs) / beats < MIN_SCALE_KEEP * typical:
+            min_scale = loose_min
+            res = _calibrate(search_spacing, st)
+    return res
+
+
+def _calibrate(search_spacing, st: "Settings") -> "Result":
+    """Spacing first, then density, until the stars are within 0.15."""
     density = st.density
     res = search_spacing(density)
     best = res

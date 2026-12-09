@@ -83,6 +83,10 @@ def map_stats(bm: Beatmap) -> dict:
         "objects": n,
         "obj_per_beat": n / max((last - first) / bl, 1e-9),
         "slider_share": sum(o.is_slider for o in objs) / n,
+        # v1.6.1: sliders lasting 1/4 beat or less, as a share of sliders
+        "slider_quarter": (sum(idx.slider_span_duration(o) <= 0.3 * (idx.beat_length_at(o.time) or bl)
+                               for o in objs if o.is_slider)
+                           / max(1, sum(o.is_slider for o in objs))),
         "quarter_share": sum(s.snap in (4, 8, 16) for s in snaps) / n,
         "new_combo_share": sum(o.new_combo for o in objs) / n,
         "half_beat_spacing": float(np.median(half_beat_dists)) if half_beat_dists else float("nan"),
