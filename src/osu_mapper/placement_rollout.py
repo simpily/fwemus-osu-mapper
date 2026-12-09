@@ -22,8 +22,8 @@ from dataclasses import replace
 import numpy as np
 import torch
 
-from .placement import (PLAY_H, PLAY_W, SLIDER, STACK_PX, Obj, Walk, advance, angle_from_bin,
-                        dist_from_bin, encode_map, features, move_targets, wrap)
+from .placement import (N_BASE, N_FEATURES, PLAY_H, PLAY_W, SLIDER, STACK_PX, Obj, Walk, advance,
+                        angle_from_bin, dist_from_bin, encode_map, features, move_targets, wrap)
 
 TEMPERATURE = 0.85
 
@@ -57,12 +57,12 @@ def encode_rollout(objs: list[Obj], cond: np.ndarray, model, rng: np.random.Gene
         human.append((move_dir, d, 0.0 if d < STACK_PX or ob.first else wrap(move_dir - heading)))
         advance(ob, hw, move_dir, d)
 
-    X = np.zeros((len(objs), len(features(objs[0], Walk(), cond))), np.float32)
+    X = np.zeros((len(objs), N_FEATURES), np.float32)   # audio columns 0 (v1.4.4 rollouts)
     w, state = Walk(), None
     for i, ob in enumerate(objs):
         if ob.first:
             w = Walk(x=w.x, y=w.y, heading=w.heading)
-        X[i] = features(ob, w, cond)
+        X[i, :N_BASE] = features(ob, w, cond)
         out, state = model(torch.from_numpy(X[i])[None, None], state)
         h_dir, h_d, h_turn = human[i]
         if i == 0 or ob.first:          # a new section: start where the human did

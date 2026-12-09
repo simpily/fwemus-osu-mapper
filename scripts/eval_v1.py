@@ -27,6 +27,7 @@ v1.2 one also shows v1's numbers on the same difficulties).
 from __future__ import annotations
 
 import argparse
+import os
 import io
 import sys
 import tempfile
@@ -103,8 +104,11 @@ def main() -> int:
     ap.add_argument("--timing", choices=("learned", "v1"), default="v1",
                     help="detected timing: the v1 rule or the learned tempo and phase (v1.5)")
     ap.add_argument("--tag", help="version label for the output files")
+    ap.add_argument("--placement-model", help="models/placement/<name> (default: v1.6_tf_audio)")
     ap.add_argument("--workers", type=int, default=8, help="processes for map generation")
     args = ap.parse_args()
+    if args.placement_model:   # the workers read it (placement_infer.load_placement_model)
+        os.environ["OSU_MAPPER_PLACEMENT"] = args.placement_model
     ver = args.tag or (("v1.5-alpha" if args.placement == "model" else "v1.3.1") if args.rhythm == "model" else "v1")
     args.out = args.out or ROOT / "data" / "processed" / f"eval_{ver}.csv"
     model = song_key = None

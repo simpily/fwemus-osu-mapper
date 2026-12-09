@@ -371,3 +371,106 @@ def test_sharp_bins_are_turns_over_120_degrees():
     for b, sharp in enumerate(_SHARP_BINS.tolist()):
         assert sharp == (abs(angle_from_bin(b, 0.5)) > math.radians(120))
     assert 0 < sum(_SHARP_BINS.tolist()) < 36
+
+
+def test_phrases_split_on_plan_ticks_and_first_notes():
+    import osu_mapper.placement_infer as P
+    from osu_mapper.generate import Note
+
+    ticks = [0, 8, 16, 30, 32, 40, 200, 204]          # 200: after a long gap, a first note
+    notes = [Note(tick=t, time=t * 125.0, strength=1.0, new_combo=False, nc_prob=0.1) for t in ticks]
+    objs = P.note_objects(notes)
+    assert objs[6].first
+    assert P._phrases(notes, objs) == [(0, 4), (4, 6), (6, 8)]
+
+
+def test_phrase_planning_keeps_the_phrase_with_fewest_redraws():
+    import osu_mapper.placement_infer as P
+    from osu_mapper.generate import Note, Settings
+
+    class Stub(torch.nn.Module):   # 80 or 400 px moves, even odds: long moves hit the walls
+        def forward(self, x, state=None, db=None):
+            dist = torch.full((1, 1, N_DIST), -30.0)
+            dist[..., dist_bin(80.0)] = 0.0; dist[..., dist_bin(400.0)] = 0.0
+            return {"dist": dist, "turn": torch.zeros(1, 1, N_ANGLE), "slider": torch.zeros(1, 1, N_ANGLE),
+                    "hidden": torch.zeros(1, 1, 4)}, state
+
+    def placed(k):
+        notes = [Note(tick=t, time=t * 125.0, strength=1.0, new_combo=t == 0, nc_prob=0.1)
+                 for t in range(0, 64, 4)]
+        old = P.PLAN_K, P.PLAN_SCORE
+        P.PLAN_K, P.PLAN_SCORE = k, "tries"
+        trace = []
+        try:
+            stats = P.place_with_model(notes, Settings.for_stars(4.0, bpm=120.0), np.random.default_rng(1),
+                                       1.0, Stub(), 120.0, trace)
+        finally:
+            P.PLAN_K, P.PLAN_SCORE = old
+        assert stats["model"] + stats["fallback"] == len(notes)
+        assert all(0 <= n.pos[0] <= 512 and 0 <= n.pos[1] <= 384 for n in notes)
+        assert len(trace) == len(notes) - 1
+        return sum(t["tries"] - 1 for t in trace)
+
+    assert placed(8) < placed(1)    # the kept phrases fit with fewer redraws
+
+
+def test_plan_settings_by_stars_and_override():
+    import osu_mapper.placement_infer as P
+    assert P.plan_settings(3.5) == (8, "tries")
+    assert P.plan_settings(4.0) == (1, "lp")
+    assert P.plan_settings(6.0) == (1, "lp")
+    old = P.PLAN_K
+    P.PLAN_K = 1
+    try:
+        assert P.plan_settings(6.0) == (1, "lp")
+    finally:
+        P.PLAN_K = old
+
+
+def test_transformer_step_by_step_matches_full_sequence_past_the_window():
+    from osu_mapper.placement_model import PlacementConfig, build_model
+    torch.manual_seed(0)
+    m = build_model(PlacementConfig(arch="transformer", hidden=32, layers=2, heads=2, window=6)).eval()
+    x = torch.randn(1, 15, N_FEATURES)
+    with torch.no_grad():
+        full, _ = m(x, dist_bin=torch.zeros(1, 15, dtype=torch.long))
+        state, steps = None, []
+        for t in range(15):
+            o, new = m(x[:, t:t + 1], state)
+            assert new is not state and new["pos"] == t + 1   # a fresh state: planning can branch
+            steps.append(o["dist"]); state = new
+    assert torch.allclose(torch.cat(steps, 1), full["dist"], atol=1e-5)
+    assert set(full) >= {"dist", "turn", "slider", "bend", "hidden"}
+
+
+def test_audio_inputs_follow_loudness_and_density():
+    from osu_mapper.features import CHANNELS, CH_RMS, DB_FLOOR, FRAME_MS
+    from osu_mapper.placement import N_AUDIO, audio_inputs
+    T = int(20000 / FRAME_MS)
+    feats = np.full((CHANNELS, T), DB_FLOOR, np.float32)
+    feats[CH_RMS, : T // 2] = -40.0          # quiet first half
+    feats[CH_RMS, T // 2:] = 0.0             # loud second half
+    times = np.r_[np.arange(0, 10000, 1000.0), np.arange(10000, 20000, 250.0)]   # sparse, then dense
+    a = audio_inputs(times, 120.0, feats)
+    assert a.shape == (len(times), N_AUDIO)
+    quiet, loud = a[2], a[-10]
+    assert loud[0] > quiet[0] and loud[2] > 0 > quiet[2]
+    assert loud[5] > quiet[5] and loud[6] > 0 > quiet[6]
+    assert not audio_inputs(times, 120.0)[:, :5].any()   # no audio: audio columns 0
+
+
+def test_models_before_v16_ignore_the_audio_columns():
+    from osu_mapper.placement import N_BASE
+    from osu_mapper.placement_model import PlacementConfig, build_model
+    torch.manual_seed(0)
+    for cfg in (PlacementConfig(hidden=16, film=True, turn_on_dist=True, bend=True),
+                PlacementConfig(arch="transformer", hidden=16, layers=1, heads=2, turn_on_dist=True, bend=True)):
+        m = build_model(cfg).eval()
+        x = torch.randn(1, 5, N_FEATURES)
+        y = x.clone()
+        y[..., N_BASE:] = 0
+        with torch.no_grad():
+            assert torch.allclose(m(x)[0]["dist"], m(y)[0]["dist"])
+    m = build_model(PlacementConfig(arch="transformer", hidden=16, layers=1, heads=2, n_audio=7)).eval()
+    with torch.no_grad():
+        assert not torch.allclose(m(x)[0]["dist"], m(y)[0]["dist"])

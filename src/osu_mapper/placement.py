@@ -28,7 +28,11 @@ DIST_EDGES = np.r_[0.0, STACK_PX, np.arange(16.0, 641.0, 16.0)]   # 0-8 = stack,
 N_DIST = len(DIST_EDGES)            # last bin: 640+
 N_ANGLE = 36                        # 10 degree bins over -180..180
 PLAY_W, PLAY_H = 512.0, 384.0
-N_FEATURES = 26
+N_BASE = 26                         # rhythm + walk + conditions (v1.4-v1.6-beta)
+# v1.6: what the music is doing at each object (audio_inputs), after the base
+AUDIO_NAMES = ("loud_here", "loud_beat", "section_loud", "onset", "vocals", "density", "density_rel")
+N_AUDIO = len(AUDIO_NAMES)
+N_FEATURES = N_BASE + N_AUDIO
 # v1.4.1: star bands for per-band models and per-band evaluation
 BANDS = [(0.0, 4.0), (4.0, 5.0), (5.0, 6.0), (6.0, 99.0)]
 CIRCLE, SLIDER = 1, 2
@@ -150,7 +154,7 @@ class Walk:
 def features(ob: Obj, w: Walk, cond: np.ndarray) -> np.ndarray:
     """Inputs for placing `ob` given the walk so far. cond = (stars, cs,
     bpm, slider multiplier)."""
-    f = np.zeros(N_FEATURES, np.float32)
+    f = np.zeros(N_BASE, np.float32)
     f[0] = min(ob.gap, 4.0) / 4
     f[1] = float(ob.gap > 2)
     f[2] = min(ob.gap_start, 4.0) / 4
@@ -196,16 +200,68 @@ def advance(ob: Obj, w: Walk, move_dir: float, d: float) -> None:
     w.last_kind, w.last_body = ob.kind, ob.body
 
 
-def encode_map(objs: list[Obj], cond: np.ndarray):
+def audio_inputs(times_ms, bpm: float, feats=None) -> np.ndarray:
+    """(n, N_AUDIO) v1.6 inputs for objects starting at `times_ms` (sorted):
+    loudness at the object, over its beat and over its section (8 beats each
+    side), each against the song (-1..1), the onset strength at the object
+    against the song's usual onset (0..2), vocals over its beat against the song (-1..1),
+    and the map's own density (objects per beat over 4 beats each side, /2;
+    and against the map's mean, -1..1). feats: the song's audio_features
+    (CHANNELS, frames); without them the audio columns are 0."""
+    from .features import CH_MIX_ONSET, CH_RMS, CH_VOC_MEL, DB_FLOOR, FRAME_MS
+
+    t = np.asarray(times_ms, np.float64)
+    out = np.zeros((len(t), N_AUDIO), np.float32)
+    if not len(t):
+        return out
+    beat = 60000.0 / bpm
+    lo = np.searchsorted(t, t - 4 * beat)
+    hi = np.searchsorted(t, t + 4 * beat, side="right")
+    dens = (hi - lo) / 8.0
+    out[:, 5] = np.minimum(dens, 4.0) / 2
+    out[:, 6] = np.clip(dens / max(float(dens.mean()), 1e-6) - 1.0, -1.0, 1.0)
+    if feats is None:
+        return out
+    rms = (np.asarray(feats[CH_RMS], np.float32) - DB_FLOOR) / -DB_FLOOR
+    onset = np.asarray(feats[CH_MIX_ONSET], np.float32)
+    voc = (np.asarray(feats[CH_VOC_MEL], np.float32).mean(0) - DB_FLOOR) / -DB_FLOOR
+    T = len(rms)
+    f = np.clip(np.rint(t / FRAME_MS).astype(np.int64), 0, T - 1)
+    bf = int(round(beat / FRAME_MS))
+
+    def win_mean(a: np.ndarray, half: int) -> np.ndarray:
+        c = np.r_[0.0, np.cumsum(a, dtype=np.float64)]
+        a0, b0 = np.clip(f - half, 0, T), np.clip(f + half + 1, 0, T)
+        return (c[b0] - c[a0]) / np.maximum(b0 - a0, 1)
+
+    sound = rms > 0.05
+    song = float(rms[sound].mean()) if sound.any() else float(rms.mean())
+    # mastered songs sit near their loudest almost everywhere (0.94 +- 0.03
+    # on the training maps), so loudness is taken against the song: x8 puts
+    # one standard deviation near 0.3
+    out[:, 0] = np.clip((win_mean(rms, 3) - song) * 8, -1.0, 1.0)
+    out[:, 1] = np.clip((win_mean(rms, bf) - song) * 8, -1.0, 1.0)
+    out[:, 2] = np.clip((win_mean(rms, 8 * bf) - song) * 8, -1.0, 1.0)
+    pad = np.pad(onset, 3)
+    peak = np.lib.stride_tricks.sliding_window_view(pad, 7).max(1)[f]
+    out[:, 3] = np.minimum(peak / max(float(onset.mean()) * 4, 1e-6), 2.0)   # vs the song's usual onset
+    out[:, 4] = np.clip((win_mean(voc, bf) - float(voc.mean())) * 4, -1.0, 1.0)
+    return out
+
+
+def encode_map(objs: list[Obj], cond: np.ndarray, audio: "np.ndarray | None" = None):
     """Features (n, N_FEATURES) and targets (n, 4: distance, turn, slider
-    direction, slider bend) of a ranked map."""
+    direction, slider bend) of a ranked map. audio: audio_inputs of the
+    objects (v1.6; zeros when left out)."""
     w = Walk()
     X = np.zeros((len(objs), N_FEATURES), np.float32)
+    if audio is not None:
+        X[:, N_BASE:] = audio
     Y = np.zeros((len(objs), 4), np.int64)
     for i, ob in enumerate(objs):
         if ob.first:
             w = Walk(x=w.x, y=w.y, heading=w.heading)
-        X[i] = features(ob, w, cond)
+        X[i, :N_BASE] = features(ob, w, cond)
         db, tb, sb, move_dir, d, bb = move_targets(ob, w)
         Y[i] = (db, tb, sb, bb)
         advance(ob, w, move_dir, d)

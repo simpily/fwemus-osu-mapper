@@ -38,6 +38,7 @@ class TickProbs:
     kind: np.ndarray        # (n, 3) circle / slider / spinner
     end: np.ndarray
     new_combo: np.ndarray
+    audio: Optional[np.ndarray] = None   # v1.6: the song's audio_features, for placement
 
 
 def load_rhythm_model(name: str = "main", device: Optional[str] = None) -> RhythmModel:
@@ -91,4 +92,4 @@ def predict_song(model: RhythmModel, feats: np.ndarray, timing, duration_ms: flo
     cond = condition(settings, timing.bpm)
     p = predict_ticks(model, len(m["time_ms"]),
                       lambda s: window_item(m, feats, cond, s, WINDOW), device)
-    return TickProbs(m["time_ms"], p["start"], p["kind"], p["end"], p["new_combo"])
+    return TickProbs(m["time_ms"], p["start"], p["kind"], p["end"], p["new_combo"], audio=feats)

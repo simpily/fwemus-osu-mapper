@@ -20,7 +20,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from osu_mapper.placement_model import PlacementConfig, PlacementModel, count_params, placement_loss
+from osu_mapper.placement import N_AUDIO
+from osu_mapper.placement_model import PlacementConfig, build_model, count_params, placement_loss
 from osu_mapper.progress import Progress
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +70,14 @@ def main() -> None:
     ap.add_argument("--init", help="start from models/placement/<init>/best.pt (fine-tune)")
     ap.add_argument("--stars", type=float, nargs=2, default=(0.0, 99.0), metavar=("LO", "HI"),
                     help="train and validate only on difficulties in [LO, HI) stars")
+    ap.add_argument("--arch", default="gru", choices=("gru", "transformer"),
+                    help="v1.6-beta: transformer = causal self-attention over the last --window objects")
+    ap.add_argument("--hidden", type=int, default=0, help="transformer width (default 256)")
+    ap.add_argument("--layers", type=int, default=0, help="transformer layers (default 4)")
+    ap.add_argument("--heads", type=int, default=4)
+    ap.add_argument("--window", type=int, default=512)
+    ap.add_argument("--audio", action="store_true", help="v1.6: also see the audio inputs (placement.audio_inputs)")
+    ap.add_argument("--warmup", type=float, default=0.05, help="share of steps warming up the learning rate")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
 
@@ -81,18 +90,22 @@ def main() -> None:
     va = sequences(z, "val", args.length, args.length, args.stars)
     if args.init:
         state = torch.load(MODELS / args.init / "best.pt", map_location="cpu")
-        model = PlacementModel(PlacementConfig(**state["config"]))
+        model = build_model(PlacementConfig(**state["config"]))
         model.load_state_dict(state["model"])
         model = model.to(args.device)
     else:
-        model = PlacementModel(PlacementConfig(film=args.film, turn_on_dist=args.turn_on_dist, bend=args.bend)).to(args.device)
+        cfg = PlacementConfig(film=args.film, turn_on_dist=args.turn_on_dist, bend=args.bend, arch=args.arch,
+                              n_audio=N_AUDIO if args.audio else 0)
+        if args.arch == "transformer":
+            cfg.hidden, cfg.layers, cfg.heads, cfg.window = args.hidden or 256, args.layers or 4, args.heads, args.window
+        model = build_model(cfg).to(args.device)
     out = MODELS / args.name
     out.mkdir(parents=True, exist_ok=True)
 
     steps_per_epoch = math.ceil(len(tr[0]) / args.batch)
     total = steps_per_epoch * args.epochs
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=total, pct_start=0.05)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=total, pct_start=args.warmup)
     print(f"{args.name}: {count_params(model) / 1e6:.2f}M params on {args.device}; "
           f"{len(tr[0])} train / {len(va[0])} val sequences of {args.length}", flush=True)
 
@@ -119,7 +132,7 @@ def main() -> None:
         print(f"start ({args.init}): val {best:.3f}", flush=True)
     t0 = time.time()
     with Progress(f"train_placement_{args.name.replace('/', '_')}", total=total,
-                  note=f"placement GRU, {count_params(model) / 1e6:.1f}M params") as prog:
+                  note=f"placement {args.arch}, {count_params(model) / 1e6:.1f}M params") as prog:
         for epoch in range(1, args.epochs + 1):
             perm = torch.randperm(len(tr[0]))
             losses = []

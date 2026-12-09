@@ -34,16 +34,26 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from osu_mapper.audio import load  # noqa: E402
 from osu_mapper.beatmap import Beatmap  # noqa: E402
 from osu_mapper.generate import Settings, generate  # noqa: E402
-from osu_mapper.metrics import map_stats, pause_stats  # noqa: E402
+from osu_mapper.metrics import swing_stats, map_stats, pause_stats  # noqa: E402
 from osu_mapper.osz import extract_audio  # noqa: E402
 
 from eval_v1 import oracle_timing  # noqa: E402
 
-SHAPE = ("obj_per_beat", "quarter_share", "slider_share", "move_half", "move_beat", "turn_sharp", "turn_mean", "slider_turn", "spacing_consistency", "new_combo_share")
+SHAPE = ("obj_per_beat", "quarter_share", "slider_share", "move_half", "move_beat", "turn_sharp", "turn_mean", "slider_turn", "spacing_consistency", "new_combo_share",
+         "stream_turn_mean", "stream_turn_sharp", "stream_spacing", "after_slider_turn")
 BANDS = [(0, 130, "slow <130"), (130, 170, "mid-high 130-170"), (170, 200, "fast 170-200"),
          (200, 400, "very fast 200+")]
 
 _PMODEL = None
+
+
+def aim_speed(bm) -> dict:
+    """v1.6: rosu-pp's aim and speed stars (what the star rating is made of),
+    and how evenly the difficulty is spread (metrics.swing_stats)."""
+    import rosu_pp_py as rosu
+    a = rosu.Difficulty().calculate(rosu.Beatmap(content=bm.write()))
+    return {"aim": round(float(a.aim), 3), "speed": round(float(a.speed), 3),
+            **{k: round(v, 4) for k, v in swing_stats(bm).items()}}
 
 
 def _work(job):
@@ -70,6 +80,8 @@ def _work(job):
         res = generate(None, timing, st, audio_filename="audio", title="", artist="",
                        probs=probs, placement=_PMODEL)
     return {**job["row"], "gen_stars": round(res.stars, 3), "gen_objects": len(res.beatmap.hit_objects),
+            "gen_scale": round(res.spacing_scale, 3), "gen_density_ratio": round(res.settings.density / st.density, 3),
+            **{f"gen_{k}": v for k, v in aim_speed(res.beatmap).items()},
             **{f"gen_{k}": round(v, 3) for k, v in pause_stats(res.beatmap).items()},
             **{f"gen_{k}": round(v, 4) for k, v in map_stats(res.beatmap).items() if k in SHAPE},
             # v1.5.2: each note's tick and new-combo probability, to try combo cutoffs offline
@@ -84,12 +96,16 @@ def main() -> int:
     ap.add_argument("--min-stars", type=float, default=3.0)
     ap.add_argument("--max-stars", type=float, default=99.0)
     ap.add_argument("--model", default="main", help="rhythm model")
+    ap.add_argument("--placement-model", help="models/placement/<name> (default: v1.6_tf_audio)")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--tag", default="now")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--every", type=int, default=1, help="only every n-th difficulty (quicker sweeps)")
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                     help="override a generate.py constant, e.g. --set FILL_MIN=0.5 (None turns the fill off); pi.NAME for placement_infer")
     args = ap.parse_args()
+    if args.placement_model:   # the workers read it (placement_infer.load_placement_model)
+        os.environ["OSU_MAPPER_PLACEMENT"] = args.placement_model
 
     from osu_mapper.rhythm_infer import load_rhythm_model, predict_song
     from osu_mapper.songs import FEATURES
@@ -100,6 +116,8 @@ def main() -> int:
     if args.fast_train:
         fast = d[(d.split == "train") & (d.bpm >= 200) & (d.stars >= 6)]
         sel = pd.concat([sel, fast.sample(min(args.fast_train, len(fast)), random_state=0)])
+    if args.every > 1:
+        sel = sel.iloc[::args.every]
     if args.limit:
         sel = sel.head(args.limit)
     overrides = {k: eval(v) for k, v in (x.split("=", 1) for x in args.set)}   # numbers, True/False, None
@@ -125,6 +143,7 @@ def main() -> int:
         probs = predict_song(model, feats, timing, duration, st)
         row = {"diff_key": r.diff_key, "split": r.split, "stars": r.stars, "bpm": round(timing.bpm, 2),
                "human_objects": len(human.hit_objects),
+               **{f"human_{k}": v for k, v in aim_speed(human).items()},
                **{f"human_{k}": round(v, 3) for k, v in pause_stats(human).items()},
                **{f"human_{k}": round(v, 4) for k, v in map_stats(human).items() if k in SHAPE}}
         jobs.append({"overrides": overrides, "timing": timing, "settings": st, "probs": probs, "row": row})

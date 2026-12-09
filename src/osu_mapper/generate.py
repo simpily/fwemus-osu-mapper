@@ -24,7 +24,7 @@ finds most likely for an end (before the next note, at most 2 beats), and
 new combos follow the model (p > 0.5, at most 16 objects per combo).
 
 Targets per star rating (density, CS/AR/OD/HP, slider velocity, spacing)
-come from the ranked dataset (3-5.5 stars, step 4 of the roadmap).
+come from the ranked dataset (3-5.5 stars, step 4 of the roadmap; 5.5-8 stars added in v1.6).
 """
 
 from __future__ import annotations
@@ -60,7 +60,13 @@ _TABLE = [(3.25, 1.03, 3.6, 7.5, 6.0, 4.5, 1.30, 90, 0.52),
           (3.75, 0.99, 3.6, 8.0, 6.0, 4.0, 1.40, 89, 0.57),
           (4.25, 1.13, 3.8, 8.45, 7.6, 5.0, 1.60, 127, 0.47),
           (4.75, 1.30, 3.8, 9.0, 8.0, 5.0, 1.68, 136, 0.41),
-          (5.25, 1.34, 4.0, 9.0, 8.45, 5.0, 1.66, 145, 0.42)]
+          (5.25, 1.34, 4.0, 9.0, 8.45, 5.0, 1.66, 145, 0.42),
+          # v1.6: 5.5-8 stars (single-BPM ranked maps; spacing and slider share from val)
+          (5.75, 1.40, 4.0, 9.2, 8.6, 5.0, 1.80, 166, 0.44),
+          (6.25, 1.45, 4.0, 9.4, 9.0, 5.0, 1.80, 160, 0.44),
+          (6.75, 1.50, 4.0, 9.5, 9.0, 5.0, 1.80, 173, 0.37),
+          (7.25, 1.50, 4.0, 9.6, 9.2, 5.0, 1.90, 183, 0.35),
+          (7.75, 1.55, 4.0, 9.8, 9.5, 5.0, 1.80, 183, 0.31)]
 
 
 @dataclass
@@ -273,6 +279,20 @@ DENSITY_THRESHOLD = 0.8
 # notes (validation songs). 0.65 on 1/4 ticks gives about 1.0x with the same
 # F1 (0.737 vs 0.736).
 QUARTER_THRESHOLD = 0.65
+# v1.6: on hard maps the model is shyer still. At 6* and above, 0.65 gave
+# about half the ranked share of 1/4 notes (val 6*+: 3.2% vs 5.9%; 7*+
+# speed stars 3.08 vs 3.39), so the stars came from jumps alone. 0.5 matches
+# (5.3%; aim 3.54 vs 3.55, speed 2.87 vs 2.91); 0.4 overshoots (7.8%).
+QUARTER_STARS = (5.5, 6.0)
+QUARTER_BY_STARS = (QUARTER_THRESHOLD, 0.5)
+
+
+def quarter_threshold(stars: Optional[float]) -> float:
+    """Threshold on 1/4 ticks for a map of `stars` (QUARTER_THRESHOLD
+    when stars is None)."""
+    if stars is None:
+        return QUARTER_THRESHOLD
+    return float(np.interp(stars, QUARTER_STARS, QUARTER_BY_STARS))
 # v1.5 rhythm holes: a gap of 1-2.5 beats inside steady play feels like a
 # pause (metrics.pause_stats has the full rule)
 HOLE_TICKS = (4, 10)    # start-to-start (cut) or end-to-start (fill) gap, in 1/4 beats
@@ -293,14 +313,14 @@ SHORT_END_MIN = 0.2     # end probability a 1/4-beat slider needs when shortened
 SLIDER_SHARE = (0.32, 0.61)
 
 
-def tick_scores(probs) -> np.ndarray:
+def tick_scores(probs, stars: Optional[float] = None) -> np.ndarray:
     """The model's start probability on each 1/4-grid tick over its
-    threshold (DENSITY_THRESHOLD, or QUARTER_THRESHOLD on 1/4 ticks)."""
+    threshold (DENSITY_THRESHOLD, or quarter_threshold(stars) on 1/4 ticks)."""
     p4 = probs.start[::3]
-    return p4 / np.where(np.arange(len(p4)) % 2 == 1, QUARTER_THRESHOLD, DENSITY_THRESHOLD)
+    return p4 / np.where(np.arange(len(p4)) % 2 == 1, quarter_threshold(stars), DENSITY_THRESHOLD)
 
 
-def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
+def model_rhythm(probs, count: Optional[int] = None, stars: Optional[float] = None) -> list[Note]:
     """Notes on the 1/4 grid (every third 1/12 tick): the `count` most likely
     ticks, or those above their threshold (DENSITY_THRESHOLD, or
     QUARTER_THRESHOLD on 1/4 ticks); with a count, ticks are ranked by
@@ -309,7 +329,7 @@ def model_rhythm(probs, count: Optional[int] = None) -> list[Note]:
     from .rhythm_eval import pick_starts
 
     p4 = probs.start[::3]
-    score = tick_scores(probs)   # >= 1: a note; ranked by score when a count is set
+    score = tick_scores(probs, stars)   # >= 1: a note; ranked by score when a count is set
     base = pick_starts(score, threshold=1.0, min_gap=1)
     if count is not None and count < len(base):
         ticks = thin_rhythm(base, score, count)
@@ -402,7 +422,8 @@ def _leaves_hole(alive: list[int], i: int, j: int, gone: set[int]) -> bool:
     return False
 
 
-def fill_holes(notes: list[Note], probs, skip: frozenset = frozenset()) -> list[Note]:
+def fill_holes(notes: list[Note], probs, skip: frozenset = frozenset(),
+               stars: Optional[float] = None) -> list[Note]:
     """Fill holes in steady play with the model's near-misses (v1.5). After
     sliders are made, a gap of 1-2.5 beats from one object's end to the next
     start, among steady shorter gaps, gets the best tick inside it that keeps
@@ -411,7 +432,7 @@ def fill_holes(notes: list[Note], probs, skip: frozenset = frozenset()) -> list[
     hole can be filled. `skip`: ticks the star calibration cut on purpose.
     (Fatal 4.8*: 4.8 pauses a minute, ranked maps of its kind 0.7; the
     model's best score inside them was 0.91 of the threshold.)"""
-    score = tick_scores(probs)
+    score = tick_scores(probs, stars)
     out = sorted(notes, key=lambda n: n.tick)
     k = HOLE_AROUND
     filled = True
@@ -439,6 +460,70 @@ def fill_holes(notes: list[Note], probs, skip: frozenset = frozenset()) -> list[
             break
     return out
 
+
+
+# v1.6 density floor (friends' play-test of v1.5.2: "some dead space and then
+# suddenly a nightmare"). Where the rhythm model is unsure the map goes
+# nearly empty while the music carries on. A 4-beat window (stepped by 2
+# beats) between the first and last note with fewer than FLOOR_FRAC of the
+# map's median window count gets the model's best 1/2-beat ticks scoring at
+# least FLOOR_MIN of their threshold, unless its section is clearly quieter
+# than the song (section loudness under FLOOR_LOUD, as audio_inputs) - those
+# are the breaks ranked maps keep. None turns it off. From FLOOR_MAX_STARS up
+# it stays off: on val it barely changed empty stretches there but cut the
+# 1-beat jumps by ~17 px on average, and hard maps need their jumps.
+FLOOR_FRAC: Optional[float] = 0.5
+FLOOR_MAX_STARS = 6.0
+FLOOR_MIN = 0.5
+FLOOR_LOUD = -0.25
+FLOOR_WINDOW = 16       # 1/4-beat ticks (4 beats)
+
+
+def density_floor(notes: list[Note], probs, stars: Optional[float] = None) -> list[Note]:
+    """Add notes to near-empty stretches that aren't breaks (see FLOOR_FRAC)."""
+    if FLOOR_FRAC is None or len(notes) < 8:
+        return notes
+    if stars is not None and stars >= FLOOR_MAX_STARS:
+        return notes
+    from .placement import audio_inputs
+
+    score = tick_scores(probs, stars)
+    n_ticks = len(score)
+    have = np.zeros(n_ticks, bool)
+    for n in notes:
+        if n.tick < n_ticks:
+            have[n.tick] = True
+    first, last = min(n.tick for n in notes), max(n.tick for n in notes)
+    starts = list(range(first, max(first + 1, last - FLOOR_WINDOW + 2), FLOOR_WINDOW // 2))
+    counts = [int(have[a:a + FLOOR_WINDOW].sum()) for a in starts]
+    target = FLOOR_FRAC * float(np.median(counts))
+    if target < 1:
+        return notes
+    loud = None
+    audio = getattr(probs, "audio", None)
+    if audio is not None:
+        times = probs.time_ms[3 * np.arange(n_ticks)]
+        beat_ms = float(probs.time_ms[12] - probs.time_ms[0])
+        loud = audio_inputs(times, 60000.0 / beat_ms, audio)[:, 2]
+    added = []
+    for a in starts:
+        win = range(a, min(a + FLOOR_WINDOW, last))
+        if have[a:a + FLOOR_WINDOW].sum() >= target:
+            continue
+        if loud is not None and loud[min(a + FLOOR_WINDOW // 2, n_ticks - 1)] < FLOOR_LOUD:
+            continue   # a quiet section: a break, as in ranked maps
+        cands = sorted((t for t in win if t % 2 == 0 and not have[max(0, t - 1):t + 2].any()
+                        and score[t] >= FLOOR_MIN), key=lambda t: -score[t])
+        for t in cands:
+            if have[a:a + FLOOR_WINDOW].sum() >= target:
+                break
+            if have[max(0, t - 1):t + 2].any():
+                continue
+            have[t] = True
+            added.append(Note(tick=int(t), time=float(probs.time_ms[3 * t]),
+                              strength=float(2 * probs.start[3 * t]),
+                              nc_prob=float(probs.new_combo[3 * t])))
+    return sorted(notes + added, key=lambda n: n.tick) if added else notes
 
 def _in_stream(notes: list[Note], i: int) -> bool:
     """Note i is inside a stream: the previous note is 1/4 beat or less
@@ -827,18 +912,21 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
     if placement is not None:
         min_scale = max(min_scale, 0.8)
 
-    base_ticks = {n.tick for n in model_rhythm(probs)} if probs is not None else set()
+    base_ticks = {n.tick for n in model_rhythm(probs, stars=st.stars)} if probs is not None else set()
     base_count = len(base_ticks)
 
     def make(density: float, scale: float):
         cfg = replace(st, density=density)
         if probs is not None:
-            notes = model_rhythm(probs, count=max(1, round(base_count * density / st.density)))
+            notes = model_rhythm(probs, count=max(1, round(base_count * density / st.density)),
+                                 stars=st.stars)
+            notes = density_floor(notes, probs, st.stars)
             if not base_count:
                 raise ValueError("the rhythm model found no notes (is the audio silent?)")
             notes = model_sliders(notes, probs, cfg, np.random.default_rng(st.seed + 1))
             if FILL_MIN is not None:
-                notes = fill_holes(notes, probs, frozenset(base_ticks - {n.tick for n in notes}))
+                notes = fill_holes(notes, probs, frozenset(base_ticks - {n.tick for n in notes}),
+                                   stars=st.stars)
         else:
             notes = pick_rhythm(audio, timing, cfg)
             if not notes:
@@ -848,7 +936,7 @@ def generate(audio: Audio, timing: TimingEstimate, st: Settings, *, audio_filena
         if placement is not None:
             from .placement_infer import place_with_model
             place_with_model(notes, cfg, np.random.default_rng(st.seed + 2), scale, placement,
-                             timing.bpm)
+                             timing.bpm, audio=getattr(probs, "audio", None))
         else:
             place(notes, cfg, timing, np.random.default_rng(st.seed + 2), scale,
                   varied=probs is not None)

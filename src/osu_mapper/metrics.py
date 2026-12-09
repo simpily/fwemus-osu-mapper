@@ -206,6 +206,38 @@ def placement_stats(bm: Beatmap) -> dict:
     return out
 
 
+
+SWING_SMOOTH = 8        # strain sections (400 ms each) averaged: 3.2 s
+
+
+def swing_stats(bm: Beatmap) -> dict:
+    """v1.6: how evenly the difficulty is spread over the map (friends'
+    play-test of v1.5.2: "some dead space and then suddenly a nightmare").
+    From rosu-pp's aim + speed strain per 400 ms, averaged over 3.2 s,
+    between the first and last object:
+      dead_share   share of the time under 40% of the map's median strain
+      peak_ratio   90th percentile of the strain over its median
+      swing        90th percentile of the change over 3.2 s, over the median
+                   (how suddenly it gets harder or easier)"""
+    import rosu_pp_py as rosu
+    nan = {"dead_share": float("nan"), "peak_ratio": float("nan"), "swing": float("nan")}
+    if len(bm.hit_objects) < 20:
+        return nan
+    st = rosu.Difficulty().strains(rosu.Beatmap(content=bm.write()))
+    c = np.asarray(st.aim, float) + np.asarray(st.speed, float)
+    first = min(o.time for o in bm.hit_objects)
+    last = max(o.time for o in bm.hit_objects)
+    c = c[int(first // st.section_length): int(last // st.section_length) + 1]
+    if len(c) < 2 * SWING_SMOOTH:
+        return nan
+    sm = np.convolve(c, np.ones(SWING_SMOOTH) / SWING_SMOOTH, mode="valid")
+    med = float(np.median(sm))
+    if med <= 0:
+        return nan
+    return {"dead_share": float((sm < 0.4 * med).mean()),
+            "peak_ratio": float(np.quantile(sm, 0.9) / med),
+            "swing": float(np.quantile(np.abs(sm[SWING_SMOOTH:] - sm[:-SWING_SMOOTH]), 0.9) / med)}
+
 def star_rating(bm: Beatmap) -> float:
     import rosu_pp_py as rosu
     return float(rosu.Difficulty().calculate(rosu.Beatmap(content=bm.write())).stars)

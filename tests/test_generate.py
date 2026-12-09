@@ -96,3 +96,40 @@ def test_nc_cutoff_is_stricter_on_easy_maps():
     assert nc_cutoff(5.0) == pytest.approx(0.4)
     assert nc_cutoff(8.0) == pytest.approx(0.45)   # flat above the last point
     assert nc_cutoff(2.5) > nc_cutoff(3.5) > nc_cutoff(4.5)
+
+
+def test_quarter_threshold_drops_on_hard_maps():
+    from osu_mapper.generate import QUARTER_THRESHOLD, quarter_threshold
+    assert quarter_threshold(None) == QUARTER_THRESHOLD
+    assert quarter_threshold(4.5) == QUARTER_THRESHOLD
+    assert quarter_threshold(7.0) == 0.5
+    assert 0.5 < quarter_threshold(5.75) < QUARTER_THRESHOLD
+
+
+def test_density_floor_fills_empty_stretches_but_not_quiet_ones():
+    import numpy as np
+    import osu_mapper.generate as G
+    from osu_mapper.features import CHANNELS, CH_RMS, DB_FLOOR, FRAME_MS
+    from osu_mapper.rhythm_infer import TickProbs
+
+    n = 12 * 4 * 40                                # 40 beats of 1/12 ticks at 120 BPM
+    time_ms = np.arange(n) * 500.0 / 12
+    start = np.full(n, 0.6)                        # every tick: 0.75 of the threshold
+    feats = np.full((CHANNELS, int(time_ms[-1] / FRAME_MS) + 10), DB_FLOOR, np.float32)
+    feats[CH_RMS] = 0.0
+    probs = TickProbs(time_ms, start, np.zeros((n, 3)), np.zeros(n), np.zeros(n), audio=feats)
+    q = lambda t: G.Note(tick=t, time=float(time_ms[3 * t]), strength=1.0)   # noqa: E731
+    dense = [q(t) for t in range(0, 64, 2)] + [q(t) for t in range(112, 160, 2)]   # empty 64-112
+    old = G.FLOOR_FRAC
+    try:
+        G.FLOOR_FRAC = None
+        assert G.density_floor(dense, probs) == dense
+        G.FLOOR_FRAC = 0.5
+        out = G.density_floor(dense, probs)
+        added = sorted(n.tick for n in out if n.tick not in {d.tick for d in dense})
+        assert added and all(62 < t < 112 and t % 2 == 0 for t in added)
+        assert G.density_floor(dense, probs, stars=G.FLOOR_MAX_STARS) == dense   # off on hard maps
+        feats[CH_RMS, int(time_ms[3 * 60] / FRAME_MS): int(time_ms[3 * 116] / FRAME_MS)] = -40.0   # a quiet break
+        assert G.density_floor(dense, probs) == dense
+    finally:
+        G.FLOOR_FRAC = old

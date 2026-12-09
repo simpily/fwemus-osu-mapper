@@ -316,7 +316,7 @@ Health check (94 test difficulties, `eval_v1.5.1`): rhythm identical on 75 of 94
 
 Health check (94 test difficulties, `eval_v1.5.2`): median F1 0.69, stars within 0.15 on 100%, no playability errors; new-combo share median 0.24 (human 0.22; v1.5.1 0.21): 4-5★ 0.244 vs 0.234, 5-6★ 0.262 vs 0.224 (16 maps), so the 5★+ end may be a touch high. **Play-test: "feels better".**
 
-## v1.6 (planned): placement that plans, listens and remembers
+## v1.6 (done): placement that plans, listens and remembers
 
 Planned 2026-12-06 after v1.4.4, from what v1.4.x measured. Suggested order: 1, then 3 as the core, then 2 on the new model; 4 and 5 where they fit.
 
@@ -325,6 +325,76 @@ Planned 2026-12-06 after v1.4.4, from what v1.4.x measured. Suggested order: 1, 
 3. **A model that looks back over the whole map.** The GRU squeezes the past into one state, so it can't notice "same music as the first chorus" and repeat or mirror that pattern. A Transformer over the objects so far (attention to every earlier note and its audio). Also the most likely fix for drift, which training on the model's own placements did not fix (v1.4.4). Large: new architecture, retraining. The core of v1.6.
 4. **Learned slider shapes.** Sliders are straight / arc / S-curve with a learned bend (v1.4.3). Learn the control points, or pick from a library of human slider shapes by context (length, bend, music), for hooks, zig-zag sliders and shapes that fit the song. Medium. (Was "v3" in the out-of-scope list.)
 5. **Aim at the star target during placement.** Now spacing is squeezed or notes cut afterwards to hit the stars: FREEDOM DiVE 7.2★ loses 15% of its notes, Fatal varies with the seed. Give the model the target aim/speed difficulty and let it choose moves that land there, so the calibration cuts less. Medium to large.
+
+### v1.6-alpha: phrase planning (idea 1)
+
+`placement_infer.place_with_model` places notes 2 bars (`PLAN_TICKS` 32) at a time. Each phrase is rolled out K times from the same state with the unchanged note-by-note sampler and rules, and one rollout is kept: **"tries"** keeps the one the rules redrew least (sampling from the model given that the whole phrase fits), **"lp"** the one the model rates likeliest. K = 1 is v1.5.2 bit for bit.
+
+Sweep on val (341 maps, generated with full calibration; medians, ranked in the last column):
+
+| | v1.5.2 | tries ×4 | tries ×8 | lp ×4 | lp ×8 | tries ×8, 1 bar | ranked |
+|---|---|---|---|---|---|---|---|
+| Slider vs move | 93° | 86° | 80° | 67° | 61° | 71° | 68° |
+| Stream turns over 45° | 33% | 29% | 30% | 23% | 22% | 27% | 17% |
+| Sharp turns (all moves) | 24% | 20% | 17% | 11% | 5% | 12% | 20% |
+| 1/2-beat move | 119 px | 109 | 106 | 101 | 95 | 98 | 110 |
+| Spacing consistency | 0.14 | 0.14 | 0.14 | 0.10 | 0.06 | 0.14 | 0.18 |
+| Val run time | 13 min | 38 | 81 | 25 | 65 | 69 | |
+
+"lp" picks the model's most common moves, so it also calms maps down: at 4-5.5★ sharp turns 12% (ranked 24%) and 1/2-beat moves 100 px (124). "tries" keeps the model's spread but fixes less. By band, the closest: tries ×8 below 5.5★, lp ×4 from 5.5★ (where it hits ranked on sharp turns 28% vs 30%, moves 162 vs 165 px, stream turns 22% vs 23%). Kept as `PLAN_BY_STARS`. Together on val: slider vs move 93 → 76° (ranked 68), stream turns over 45° 33 → 25% (17), sharp turns 24 → 15% (20), 1/2-beat move 119 → 107 px (110), objects per beat 0.95 → 1.01 (1.04; tighter maps let the star calibration keep more notes), stars unchanged (0.06). Goal (within 10% of ranked) met for slider direction at 5.5★+, not for stream turns overall: the drift is left for the Transformer (v1.6-beta). Under 4★ every setting turns less than ranked (sharp turns 1% vs 3%): the v1.5.1 calm penalty was tuned without planning and may now be too strong.
+
+Health check (94 test difficulties, `eval_v1.6-alpha`; v1.5.2 → v1.6-alpha, human last): median F1 0.70, stars within 0.15 on 100%, no playability errors; slider vs move 84 → 68° (69), stream turns over 45° 33 → 33% (25), sharp turns 20 → 12% (20), 1/2-beat move 108 → 98 px (117), objects per beat 1.01 → 1.11 (1.16), close overlaps 2272 → 4363 (human 7049). On test, slider direction is fixed, streams are not, and maps come out calmer and tighter than ranked. Generation is slower (health check 29 min, was 12). Play-test: "the maps feel quite better". Friends' feedback on v1.5.2 ("some dead space and then suddenly a nightmare") is not addressed yet: density follows the rhythm model's confidence and the star target is global; a local difficulty target is parked for later in v1.6.
+
+### v1.6-beta: Transformer placement (idea 3)
+
+`PlacementTransformer` (`placement_model.py`): causal self-attention over the objects so far, rotary positions, a 512-object sliding window, FiLM from the map conditions, the same heads and call as the GRU. Its state is a fresh `{"pos", "kv"}` dict on every call, so phrase planning can branch from it. 3.68M parameters (hidden 256, 4 layers, 4 heads); `--arch transformer` in `train_placement.py`. Placement data rebuilt from 3,288 difficulties (1.76M objects). Val loss on the same 512-object windows: `main` (FiLM GRU) 7.425, the GRU retrained on the new data 7.296, the Transformer 7.122 (trained 32 min, still improving at epoch 20). One step costs 0.83 ms vs 0.13 ms for the GRU.
+
+Val (341 maps; generated vs ranked, medians):
+
+| | GRU | GRU + planning (alpha) | Transformer | Transformer + planning | Ranked |
+|---|---|---|---|---|---|
+| Slider vs move, all | 93° | 76° | 75° | 58° | 68° |
+| Stream turns over 45°, all | 33% | 25% | 35% | 28% | 17% |
+| <4★ slider vs move | 67° | 56° | 62° | 50° | 51° |
+| <4★ stream turns over 45° | 33% | 11% | 23% | 5% | 0% |
+| 4-5.5★ sharp turns | 27% | 19% | 25% | 13% | 24% |
+| 4-5.5★ 1/2-beat move | 121 px | 109 px | 125 px | 101 px | 124 px |
+| 5.5★+ sharp turns | 33% | 28% | 29% | 21% | 30% |
+| 5.5★+ 1/2-beat move | 159 px | 162 px | 160 px | 135 px | 165 px |
+| Spacing variety, all | 0.14 | 0.13 | 0.09 | 0.06 | 0.18 |
+
+The Transformer alone fixes slider direction as well as planning did and keeps ranked's sharp turns and jump size in every band. It does not fix stream drift (35%, ranked 17%): the drift is not a memory problem but errors piling up on the model's own placements. With planning it is the closest to ranked under 4★, but above 4★ it calms maps far below ranked (sharp turns half, jumps 20% shorter): the Transformer is more confident, so picking the likeliest phrase flattens it. Chosen: the Transformer everywhere (`DEFAULT_PLACEMENT = "v1.6_tf"`), planning only under 4★ (`PLAN_BY_STARS = ((4.0, 8, "tries"), (99.0, 1, "lp"))`). Left for later: stream drift above 4★ (a stream-specific fix, not planning) and spacing variety (0.09 vs 0.18).
+
+Health check (94 test difficulties, `eval_v1.6-beta`; v1.5.2 → v1.6-alpha → v1.6-beta, human last): median F1 0.70, stars within 0.15 on 100% (median 0.05), no playability errors; slider vs move 84 → 68 → 70° (69), stream turns over 45° 33 → 33 → 30% (25), sharp turns 20 → 12 → 15% (20), 1/2-beat move 95 → 90 → 97 px (111), objects per beat 1.01 → 1.11 → 1.01 (1.16), close overlaps 2272 → 4363 → 3171 (7049). Health check 18 min (alpha 29). The density the alpha gained came from planning tightening maps above 4★; without it, density is back at v1.5.2's level. Play-test: "they feel better".
+
+
+### v1.6: high-star settings, 1/4 notes, audio and dead space (ideas 2, 5)
+
+1. **Settings table to 8★.** It stopped at 5.25★, so every 6-8★ map got AR 9. Ranked single-BPM maps (median): AR 9.2 at 5.5-6★, 9.4 at 6-6.5, 9.5 at 6.5-7, 9.6 at 7-7.5, 9.8 at 7.5-8, 10 at 8+; OD 8.6 → 9.5. Rows added up to 7.75★ (AR, OD, slider multiplier, spacing and slider share from ranked). Shape on val 5.5★+ unchanged (stars within 0.06). AR doesn't change the star rating; it makes hard maps read like ranked ones (the user's idea: objects appear and disappear faster, with faster, longer jumps; their reference is crn's Extra of Ghost Rule).
+2. **The star tuning was not the problem.** On val 6★+ (81 maps) the calibration kept full density and spacing x1.0 on almost every map. Notes were missing because the rhythm model placed half of ranked's 1/4 notes (3.2% vs 5.9%), so the maps got their stars from aim (3.60 vs 3.55) and fell short on speed (7★+: 3.08 vs 3.39).
+3. **1/4-note threshold by stars** (`quarter_threshold`: 0.65 up to 5.5★, 0.5 from 6★). Sweep on val 6★+ (generated / ranked):
+
+| 1/4 threshold | 1/4 share | Aim | Speed | 7★+ speed | 1/2-beat move |
+|---|---|---|---|---|---|
+| 0.65 (before) | 3.2% / 5.9% | 3.60 / 3.55 | 2.76 / 2.91 | 3.08 / 3.39 | 165 / 163 px |
+| 0.5 (chosen) | 5.3% | 3.54 | 2.87 | 3.26 | 157 px |
+| 0.4 | 7.8% | 3.48 | 2.97 | 3.40 | 155 px |
+| 0.7 density + 0.5 | 4.3% | 3.53 | 2.90 | 3.20 | 138 px |
+
+0.5 matches ranked's 1/4 share and aim/speed balance and keeps the jumps; lowering the main threshold too fills maps to ranked density but shrinks jumps by 15%, the opposite of the user's high-star idea.
+4. **Placement hears the music (idea 2).** Seven audio inputs per object after the 26 placement features (`placement.audio_inputs`): loudness here, on the beat and over the section, onset strength, vocals (all against the song's own mean), and local density (objects per beat over ±4 beats, and against the song). Models before v1.6 read only the first 26 columns. In ranked maps, 1/2-beat jumps are 127 px in the quietest fifth of sections and 142 px in the loudest. Transformer retrained with them (`v1.6_tf_audio`): val loss 7.119 → 7.106, almost all of it in jump distance. On val (341 maps, medians, ranked last) the maps change little: 6★+ 1/2-beat move 157 → 160 px (163), 1-beat move 108 → 116 px (149), stream turns over 45° 42 → 34% (18); under 4★ 1/2-beat move 55 → 59 px (63). Made the default (`DEFAULT_PLACEMENT = "v1.6_tf_audio"`).
+5. **Density floor for dead space** (friends' play-test of v1.5.2: "some dead space and then suddenly a nightmare"). New measure, `metrics.swing_stats`: rosu-pp aim + speed strain per 400 ms, averaged over 3.2 s; dead share is the time under 40% of the median, peak ratio the 90th percentile over the median. Ranked val: dead 0.06, peak 1.33. Of the play-test maps, Zenzenzense had dead 0.33-0.36 and peak 2.7-3.0. `generate.density_floor`: a 4-beat window with fewer than `FLOOR_FRAC` of the map's median note count gets the rhythm model's best 1/2-beat ticks (score at least half the threshold, no neighbours), except in sections clearly quieter than the song, which are the breaks ranked maps keep. Val, every second map, paired against no floor:
+
+| | dead share <4★ / 4-6★ / 6★+ | maps over 0.2 dead, fixed | 1-beat move, 6★+ | objects |
+|---|---|---|---|---|
+| no floor | 0.080 / 0.065 / 0.077 | | | |
+| floor 0.5 | 0.053 / 0.038 / 0.076 | 5 of 17 | -17 px (mean) | +2 to 4% |
+| floor 0.35 | 0.060 / 0.048 / 0.075 | 5 of 17 | -20 px | +2 to 3% |
+| ranked | 0.058 / 0.057 / 0.069 | | | |
+
+Chosen: `FLOOR_FRAC` 0.5 below 6★ and off from 6★ (`FLOOR_MAX_STARS`): at 6★+ it barely changed the empty stretches but shortened jumps. Stars unchanged (within 0.15 on 99%).
+
+Health check (94 test difficulties, `eval_v1.6`; v1.6-beta → v1.6, human last): median F1 0.70, stars within 0.15 on 100% (median 0.06), no playability errors; slider vs move 70 → 74° (69), stream turns over 45° 30 → 23% (25), sharp turns 15 → 15% (20), 1/2-beat move 97 → 95 px (111), objects per beat 1.01 → 1.07 (1.16), close overlaps 3171 → 2987 (7049). Health check 23 min. Play-test: "they feel better"; FREEDOM DiVE 7.2★ "should be even faster, but it's good" (left for later: more speed at 7★+).
 
 ## Out of scope for v1.x
 

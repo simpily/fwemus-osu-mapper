@@ -280,3 +280,53 @@ Maps: `outputs/baseline/v1.5.2/`.
 Health check (94 test difficulties): median F1 0.69, stars within 0.15 on 100%, no playability errors. New-combo share by band, generated vs human (v1.5.1 → v1.5.2): 3-4★ 0.211 → 0.218 (0.204), 4-5★ 0.220 → 0.244 (0.234), 5-6★ 0.214 → 0.262 (0.224, 16 maps). Val (341 maps) matched within 0.01 per band; the small test set says the 5★+ end may now be a little high.
 
 Play-test: "feels better".
+
+## v1.6-alpha (phrase planning)
+
+The v1.5 commands with "(v1.6-alpha)" names. One Last Kiss and Fatal (under 5.5★) keep the phrase with the fewest redraws out of 8; FREEDOM DiVE and Zenzenzense the likeliest out of 4.
+
+Maps: `outputs/baseline/v1.6-alpha/` (copied to Downloads, not imported).
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Objects (v1.5.2 → v1.6-alpha) | 579 → 666 | 377 → 377 | 1229 → 1742 | 362 → 429 |
+| Stars | 4.42 | 4.85 | 7.25 | 5.53 |
+| Slider vs move (v1.5.2 → v1.6-alpha) | 91° → 61° | 101° → 96° | 111° → 81° | 117° → 105° |
+| Stream turns over 45° | – | 70% → 20% | 32% → 32% | 57% → 29% |
+
+FREEDOM DiVE keeps far more notes: tighter placement lets the star calibration keep density instead of cutting it (v1.6 idea 5's problem, partly).
+
+## v1.6-beta (Transformer placement, planning under 4★)
+
+The v1.5 commands with "(v1.6-beta)" names; placement model `v1.6_tf`. Only maps under 4★ use phrase planning, so none of the four play-test maps do.
+
+Maps: `outputs/baseline/v1.6-beta/` (imported). Play-test: "they feel better".
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Objects (v1.6-alpha → v1.6-beta) | 666 → 508 | 377 → 377 | 1742 → 1468 | 429 → 429 |
+| Stars | | | 7.13 | 5.43 |
+| Slider vs move (v1.6-alpha → v1.6-beta) | 61° → 108° | 96° → 77° | 81° → 73° | 105° → 76° |
+| Stream turns over 45° | – | 20% → 37% | 32% → 34% | 29% → 50% |
+
+## v1.6 (audio placement, density floor under 6★, high-star settings)
+
+The v1.5 commands with "(v1.6)" names; placement model `v1.6_tf_audio`, 1/4-note threshold 0.5 from 6★, settings table to 7.75★, density floor (`FLOOR_FRAC` 0.5) under 6★.
+
+Maps: `outputs/baseline/v1.6/`.
+
+| | One Last Kiss 4.5★ | Fatal 4.8★ | FREEDOM DiVE 7.2★ | Zenzenzense 5.5★ |
+|---|---|---|---|---|
+| Objects (v1.6-beta → v1.6) | 508 → 599 | 377 → 378 | 1468 → 1365 | 429 → 466 |
+| Stars | 4.57 | 4.83 | 7.21 | 5.49 |
+| AR / OD | 8.7 / 7.8 | 9 / 8 | 9.6 / 9.2 | 9.1 / 8.5 |
+| On 1/4 | 0% | 11% | 12% | 6% |
+| Slider vs move (v1.6-beta → v1.6) | 108° → 90° | 77° → 92° | 73° → 86° | 76° → 99° |
+| Stream turns over 45° | – | 37% → 40% | 34% → 35% | 50% → 50% |
+| Dead share (v1.6-beta → v1.6; ranked val ~0.06) | 0.17 → 0.14 | 0.00 → 0.00 | 0.15 → 0.15 | 0.33 → 0.27 |
+| Peak ratio (ranked val ~1.33) | 1.57 → 1.51 | 1.44 → 1.49 | 1.42 → 1.64 | 2.99 → 2.39 |
+
+FREEDOM DiVE now gets AR 9.6 (was 9) and 12% of its notes on 1/4; it gets its stars from more speed, with spacing x0.80. Zenzenzense's empty stretches shrink but stay well above ranked.
+
+Maps imported. Play-test: "they feel better"; FREEDOM DiVE "should be even faster, but it's good".
+

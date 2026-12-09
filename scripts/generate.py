@@ -32,7 +32,7 @@ from osu_mapper.audio import TimingEstimate, estimate_timing, load
 from osu_mapper.generate import CREATOR, MAPPER_NAME, Settings, difficulty_name, generate
 from osu_mapper.osz import extract_audio, write_osz
 
-VERSION = {"model": "v1.5.2", "rules": "v1"}
+VERSION = {"model": "v1.6", "rules": "v1"}
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,7 +54,7 @@ def main() -> int:
     ap.add_argument("--model", default="main", help="rhythm model name (models/rhythm/<name>)")
     ap.add_argument("--placement", choices=("model", "rules"), default="model",
                     help="model = placement model (v1.4, default with --rhythm model), rules = random walk")
-    ap.add_argument("--placement-model", default="main", help="models/placement/<name>")
+    ap.add_argument("--placement-model", default=None, help="models/placement/<name> (default: v1.6_tf_audio)")
     ap.add_argument("--stars", type=float, default=4.5, help="target star rating (3-5.5 tuned)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--density", type=float, help="objects per beat (default from --stars)")
